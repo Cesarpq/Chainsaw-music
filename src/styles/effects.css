@@ -1,0 +1,208 @@
+/* ============================================================
+   Aura Music — Effects Panel Styles
+   Crossfade · Normalization · Slowed+Reverb · Sleep Timer
+   ============================================================ */
+
+/* ── Effects Modal ─────────────────────────────────────────── */
+.effects-modal-content {
+  width: 480px;
+  max-width: 95vw;
+}
+
+/* ── Section blocks inside the modal ──────────────────────── */
+.effects-section {
+  margin-bottom: 22px;
+}
+
+.effects-section-title {
+  font-size: 11px;
+  font-weight: 700;
+  text-transform: uppercase;
+  letter-spacing: 0.08em;
+  color: var(--text-dim);
+  margin-bottom: 12px;
+}
+
+/* ── Row with label + control ──────────────────────────────── */
+.effects-row {
+  display: flex;
+  align-items: center;
+  gap: 14px;
+  margin-bottom: 10px;
+}
+
+.effects-row-label {
+  font-size: 13px;
+  color: var(--text-primary);
+  flex: 0 0 130px;
+}
+
+.effects-row-label small {
+  display: block;
+  font-size: 11px;
+  color: var(--text-dim);
+  margin-top: 2px;
+}
+
+/* ── Toggle switch ─────────────────────────────────────────── */
+.toggle-switch {
+  position: relative;
+  width: 42px;
+  height: 24px;
+  flex-shrink: 0;
+}
+
+.toggle-switch input {
+  opacity: 0;
+  width: 0;
+  height: 0;
+  position: absolute;
+}
+
+.toggle-track {
+  position: absolute;
+  inset: 0;
+  border-radius: 12px;
+  background: var(--border-subtle);
+  cursor: pointer;
+  transition: background 0.2s;
+}
+
+.toggle-switch input:checked + .toggle-track {
+  background: var(--accent);
+}
+
+.toggle-track::after {
+  content: '';
+  position: absolute;
+  left: 3px;
+  top: 3px;
+  width: 18px;
+  height: 18px;
+  border-radius: 50%;
+  background: #fff;
+  transition: transform 0.2s;
+}
+
+.toggle-switch input:checked + .toggle-track::after {
+  transform: translateX(18px);
+}
+
+/* ── Range sliders (crossfade / speed) ─────────────────────── */
+.effects-slider {
+  -webkit-appearance: none;
+  flex: 1;
+  height: 4px;
+  border-radius: 2px;
+  background: var(--border-subtle);
+  outline: none;
+  cursor: pointer;
+  accent-color: var(--accent);
+}
+
+.effects-slider::-webkit-slider-thumb {
+  -webkit-appearance: none;
+  width: 16px;
+  height: 16px;
+  border-radius: 50%;
+  background: var(--accent);
+  cursor: pointer;
+  box-shadow: 0 0 0 3px rgba(99, 102, 241, 0.25);
+}
+
+.effects-slider-value {
+  font-size: 12px;
+  color: var(--accent);
+  font-weight: 700;
+  min-width: 36px;
+  text-align: right;
+}
+
+/* ── Effects speed preset pills ────────────────────────────── */
+.effects-presets {
+  display: flex;
+  gap: 8px;
+  flex-wrap: wrap;
+  margin-top: 4px;
+}
+
+.effect-pill {
+  padding: 6px 14px;
+  border-radius: 20px;
+  border: 1.5px solid var(--border-subtle);
+  background: transparent;
+  color: var(--text-primary);
+  font-size: 13px;
+  cursor: pointer;
+  transition: all 0.18s;
+}
+
+.effect-pill:hover {
+  border-color: var(--accent);
+  color: var(--accent);
+}
+
+.effect-pill.active {
+  background: var(--accent);
+  border-color: var(--accent);
+  color: #fff;
+}
+
+/* ── Sleep timer pills ──────────────────────────────────────── */
+.sleep-pills {
+  display: flex;
+  gap: 8px;
+  flex-wrap: wrap;
+}
+
+.sleep-pill {
+  padding: 6px 14px;
+  border-radius: 20px;
+  border: 1.5px solid var(--border-subtle);
+  background: transparent;
+  color: var(--text-primary);
+  font-size: 13px;
+  cursor: pointer;
+  transition: all 0.18s;
+}
+
+.sleep-pill:hover {
+  border-color: #f97316;
+  color: #f97316;
+}
+
+.sleep-pill.active {
+  background: #f97316;
+  border-color: #f97316;
+  color: #fff;
+}
+
+.sleep-countdown {
+  font-size: 12px;
+  color: #f97316;
+  font-weight: 700;
+  margin-left: auto;
+  display: flex;
+  align-items: center;
+  gap: 6px;
+}
+
+.sleep-countdown svg {
+  width: 14px;
+  height: 14px;
+  stroke: #f97316;
+  fill: none;
+  stroke-width: 2;
+}
+
+/* ── Divider inside modal ───────────────────────────────────── */
+.effects-divider {
+  height: 1px;
+  background: var(--border-subtle);
+  margin: 16px 0;
+}
+
+/* ── Effects toolbar button (player-bar) ───────────────────── */
+#btnEffectsToggle.active {
+  color: var(--accent);
+}

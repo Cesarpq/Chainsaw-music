@@ -1,0 +1,1007 @@
+<!DOCTYPE html>
+<html lang="es">
+<head>
+  <meta charset="UTF-8">
+  <!-- Scripts only from the app itself (no inline or remote code); network access only
+       to the lyrics service and the app's own audio protocol -->
+  <meta http-equiv="Content-Security-Policy" content="default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' https: data: file:; media-src 'self' aura-media:; connect-src 'self' https://lrclib.net aura-media:; font-src 'self'; object-src 'none'; base-uri 'none'; form-action 'none'; frame-src 'none'">
+
+  <meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <title>Aura Music</title>
+  <link rel="stylesheet" href="styles/main.css">
+  <link rel="stylesheet" href="styles/player.css">
+  <link rel="stylesheet" href="styles/lyrics.css">
+  <link rel="stylesheet" href="styles/equalizer.css">
+  <link rel="stylesheet" href="styles/effects.css">
+  <link rel="stylesheet" href="styles/theme.css">
+</head>
+<body>
+  <!-- Dynamic Fluid Ambient Background Canvas -->
+  <canvas id="ambientCanvas"></canvas>
+
+  <!-- SVG Gradient definitions for brand icons -->
+  <svg width="0" height="0" style="position: absolute;">
+    <defs>
+      <linearGradient id="brandGrad" x1="0%" y1="0%" x2="100%" y2="100%">
+        <stop offset="0%" stop-color="#6366f1" />
+        <stop offset="50%" stop-color="#a855f7" />
+        <stop offset="100%" stop-color="#ec4899" />
+      </linearGradient>
+    </defs>
+  </svg>
+
+  <div class="app-container">
+    <!-- Titlebar (Windows Frameless) -->
+    <header class="titlebar">
+      <div class="titlebar-brand">
+        <svg class="brand-icon" viewBox="0 0 24 24">
+          <path d="M12 2a10 10 0 1 0 10 10A10 10 0 0 0 12 2zm1 14.5a2.5 2.5 0 1 1 2.5-2.5 2.5 2.5 0 0 1-2.5 2.5zm3-8.5l-4 1.2v6.1a3.5 3.5 0 1 0-2 3.1V6.2l6-1.7z" />
+        </svg>
+        <span>AURA MUSIC</span>
+      </div>
+
+      <div class="titlebar-search">
+        <div class="search-input-wrapper">
+          <svg viewBox="0 0 24 24" fill="none" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+            <circle cx="11" cy="11" r="8"></circle>
+            <line x1="21" y1="21" x2="16.65" y2="16.65"></line>
+          </svg>
+          <input type="text" id="globalSearchInput" class="search-input" placeholder="Buscar canciones, artistas, álbumes..." autocomplete="off">
+          <span class="search-shortcut">Ctrl+K</span>
+          <div id="searchSuggest" class="search-suggest" role="listbox"></div>
+        </div>
+      </div>
+
+      <div class="titlebar-controls">
+        <button id="btnWinMinimize" class="win-btn" title="Minimizar">
+          <svg viewBox="0 0 24 24" fill="none" stroke-width="2"><line x1="5" y1="12" x2="19" y2="12"></line></svg>
+        </button>
+        <button id="btnWinMaximize" class="win-btn" title="Maximizar">
+          <svg id="iconMaximize" viewBox="0 0 24 24" fill="none" stroke-width="2"><rect x="4" y="4" width="16" height="16" rx="2"></rect></svg>
+        </button>
+        <button id="btnWinClose" class="win-btn close" title="Cerrar">
+          <svg viewBox="0 0 24 24" fill="none" stroke-width="2"><line x1="18" y1="6" x2="6" y2="18"></line><line x1="6" y1="6" x2="18" y2="18"></line></svg>
+        </button>
+      </div>
+    </header>
+
+    <!-- App Body -->
+    <div class="app-body">
+      <!-- Sidebar -->
+      <aside class="sidebar">
+        <div class="nav-section">
+          <span class="nav-label">Menú</span>
+          <a class="nav-item active" data-view="home">
+            <svg viewBox="0 0 24 24" fill="none" stroke-width="2"><path d="m3 9 9-7 9 7v11a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2z"></path><polyline points="9 22 9 12 15 12 15 22"></polyline></svg>
+            <span>Descubrir</span>
+          </a>
+          <a class="nav-item" data-view="search">
+            <svg viewBox="0 0 24 24" fill="none" stroke-width="2"><circle cx="11" cy="11" r="8"></circle><line x1="21" y1="21" x2="16.65" y2="16.65"></line></svg>
+            <span>Explorar</span>
+          </a>
+          <a class="nav-item" data-view="local">
+            <svg viewBox="0 0 24 24" fill="none" stroke-width="2"><path d="M22 19a2 2 0 0 1-2 2H4a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h5l2 3h9a2 2 0 0 1 2 2z"></path></svg>
+            <span>Música Local</span>
+            <span id="localTracksBadge" class="nav-badge">0</span>
+          </a>
+          <a class="nav-item" data-view="settings">
+            <svg viewBox="0 0 24 24" fill="none" stroke-width="2"><circle cx="12" cy="12" r="3"></circle><path d="M19.4 15a1.65 1.65 0 0 0 .33 1.82l.06.06a2 2 0 1 1-2.83 2.83l-.06-.06a1.65 1.65 0 0 0-1.82-.33 1.65 1.65 0 0 0-1 1.51V21a2 2 0 1 1-4 0v-.09a1.65 1.65 0 0 0-1-1.51 1.65 1.65 0 0 0-1.82.33l-.06.06a2 2 0 1 1-2.83-2.83l.06-.06a1.65 1.65 0 0 0 .33-1.82 1.65 1.65 0 0 0-1.51-1H3a2 2 0 1 1 0-4h.09a1.65 1.65 0 0 0 1.51-1 1.65 1.65 0 0 0-.33-1.82l-.06-.06a2 2 0 1 1 2.83-2.83l.06.06a1.65 1.65 0 0 0 1.82.33H9a1.65 1.65 0 0 0 1-1.51V3a2 2 0 1 1 4 0v.09a1.65 1.65 0 0 0 1 1.51 1.65 1.65 0 0 0 1.82-.33l.06-.06a2 2 0 1 1 2.83 2.83l-.06.06a1.65 1.65 0 0 0-.33 1.82V9a1.65 1.65 0 0 0 1.51 1H21a2 2 0 1 1 0 4h-.09a1.65 1.65 0 0 0-1.51 1z"></path></svg>
+            <span>Ajustes</span>
+          </a>
+        </div>
+
+        <div class="nav-section">
+          <span class="nav-label">Tu Colección</span>
+          <a class="nav-item" data-view="recent">
+            <svg viewBox="0 0 24 24" fill="none" stroke-width="2"><circle cx="12" cy="12" r="10"></circle><polyline points="12 6 12 12 16 14"></polyline></svg>
+            <span>Recientes</span>
+            <span id="recentCountBadge" class="nav-badge">0</span>
+          </a>
+          <a class="nav-item" data-view="stats">
+            <svg viewBox="0 0 24 24" fill="none" stroke-width="2"><line x1="18" y1="20" x2="18" y2="10"></line><line x1="12" y1="20" x2="12" y2="4"></line><line x1="6" y1="20" x2="6" y2="14"></line></svg>
+            <span>Estadísticas</span>
+          </a>
+          <a class="nav-item" data-view="favorites">
+            <svg viewBox="0 0 24 24" fill="none" stroke-width="2"><path d="M20.84 4.61a5.5 5.5 0 0 0-7.78 0L12 5.67l-1.06-1.06a5.5 5.5 0 0 0-7.78 7.78l1.06 1.06L12 21.23l7.78-7.78 1.06-1.06a5.5 5.5 0 0 0 0-7.78z"></path></svg>
+            <span>Favoritos</span>
+            <span id="favCountBadge" class="nav-badge">0</span>
+          </a>
+          <a class="nav-item" data-view="downloads">
+            <svg viewBox="0 0 24 24" fill="none" stroke-width="2"><path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4"></path><polyline points="7 10 12 15 17 10"></polyline><line x1="12" y1="15" x2="12" y2="3"></line></svg>
+            <span>Descargas Offline</span>
+            <span id="downloadsCountBadge" class="nav-badge">0</span>
+          </a>
+          <a class="nav-item" id="btnCreatePlaylist">
+            <svg viewBox="0 0 24 24" fill="none" stroke-width="2"><line x1="12" y1="5" x2="12" y2="19"></line><line x1="5" y1="12" x2="19" y2="12"></line></svg>
+            <span>Crear Playlist</span>
+          </a>
+          <a class="nav-item" id="btnImportPlaylist">
+            <svg viewBox="0 0 24 24" fill="none" stroke-width="2"><path d="M10 13a5 5 0 0 0 7.54.54l3-3a5 5 0 0 0-7.07-7.07l-1.72 1.71"></path><path d="M14 11a5 5 0 0 0-7.54-.54l-3 3a5 5 0 0 0 7.07 7.07l1.71-1.71"></path></svg>
+            <span>Importar Playlist</span>
+          </a>
+        </div>
+
+        <div class="nav-section" style="flex: 1; overflow: hidden; display: flex; flex-direction: column;">
+          <span class="nav-label">Tus Listas</span>
+          <div class="sidebar-playlists-list" id="sidebarPlaylistsList">
+            <!-- Dynamic user playlists -->
+          </div>
+        </div>
+
+        <div class="sidebar-footer">
+          <div class="badge-adfree">Sin Publicidad</div>
+          <div class="sidebar-footer-sub">Audio de alta fidelidad</div>
+        </div>
+      </aside>
+
+      <!-- Main Content View Container -->
+      <main class="main-content">
+        <!-- View: Home / Descubrir -->
+        <section id="viewHome" class="view-section active">
+          <div class="hero-banner">
+            <div class="hero-text">
+              <h1 id="greetingText">Música sin límites</h1>
+              <p>Disfruta de millones de canciones en streaming y tu biblioteca local sin comerciales, sin límites y con calidad de estudio.</p>
+            </div>
+            <div class="hero-actions">
+              <button class="btn-primary" id="btnHeroPlayTop">
+                <svg width="18" height="18" viewBox="0 0 24 24" fill="#fff"><polygon points="5 3 19 12 5 21 5 3"></polygon></svg>
+                <span>Mix Tendencias</span>
+              </button>
+              <button class="btn-secondary" id="btnHeroAddLocal">
+                <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M22 19a2 2 0 0 1-2 2H4a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h5l2 3h9a2 2 0 0 1 2 2z"></path></svg>
+                <span>Añadir Carpeta</span>
+              </button>
+            </div>
+          </div>
+
+          <!-- Recently played (from the local history) -->
+          <div id="homeRecentSection" style="display: none;">
+            <div class="section-header">
+              <div>
+                <h2 class="section-title">Escuchado Recientemente</h2>
+                <span class="section-sub">Vuelve a lo último que sonó</span>
+              </div>
+            </div>
+            <div class="shelf-row" id="homeRecentRow"></div>
+          </div>
+
+          <!-- YouTube Music home shelves -->
+          <div id="homeShelves">
+            <div class="home-loading"><div class="spinner"></div>Cargando recomendaciones...</div>
+          </div>
+
+          <!-- Moods & genres -->
+          <div id="homeMoodsSection" style="display: none;">
+            <div class="section-header">
+              <div>
+                <h2 class="section-title">Géneros y Estados de Ánimo</h2>
+                <span class="section-sub">Playlists para cada momento</span>
+              </div>
+            </div>
+            <div id="homeMoods"></div>
+          </div>
+
+          <!-- Offline fallback: shown when the recommendations can't be loaded -->
+          <div id="homeFallback" style="display: none;">
+          <div class="section-header">
+            <div>
+              <h2 class="section-title">Colecciones Destacadas</h2>
+              <span class="section-sub">Música recomendada para ti</span>
+            </div>
+          </div>
+
+          <div class="cards-grid" id="curatedCardsGrid">
+            <!-- Populated via app.js -->
+          </div>
+
+          <div class="section-header">
+            <div>
+              <h2 class="section-title">Tendencias Globales</h2>
+              <span class="section-sub">Los temas más escuchados ahora mismo</span>
+            </div>
+          </div>
+
+          <table class="song-table" id="trendingSongTable">
+            <thead>
+              <tr>
+                <th style="width: 40px;">#</th>
+                <th>Título</th>
+                <th>Artista</th>
+                <th style="text-align: right; width: 80px;">Duración</th>
+                <th style="width: 112px;"></th>
+              </tr>
+            </thead>
+            <tbody id="trendingSongList">
+              <!-- Populated via app.js -->
+            </tbody>
+          </table>
+          </div>
+        </section>
+
+        <!-- View: Search / Explorar -->
+        <section id="viewSearch" class="view-section">
+          <div class="section-header">
+            <div>
+              <h2 class="section-title" id="searchResultsTitle">Explorar Música</h2>
+              <span class="section-sub" id="searchResultsSubtitle">Audio oficial de estudio y álbumes sin videos</span>
+            </div>
+            <!-- Filter Pills: Canciones vs Álbumes -->
+            <div style="display: flex; gap: 8px;">
+              <button class="eq-preset-pill active" id="btnFilterSongs" data-filter="songs">🎵 Canciones (Estudio)</button>
+              <button class="eq-preset-pill" id="btnFilterAlbums" data-filter="albums">💿 Álbumes Completos</button>
+              <button class="eq-preset-pill" id="btnFilterArtists" data-filter="artists">🎤 Artistas</button>
+            </div>
+          </div>
+
+          <div id="searchAlbumsGrid" class="cards-grid" style="display: none;">
+            <!-- Populated when album search is active -->
+          </div>
+
+          <table class="song-table" id="searchSongTable">
+            <thead>
+              <tr>
+                <th style="width: 40px;">#</th>
+                <th>Título</th>
+                <th>Artista</th>
+                <th style="text-align: right; width: 80px;">Duración</th>
+                <th style="width: 112px;"></th>
+              </tr>
+            </thead>
+            <tbody id="searchSongList">
+              <!-- Populated via search -->
+            </tbody>
+          </table>
+        </section>
+
+        <!-- View: Album Detail -->
+        <section id="viewAlbumDetail" class="view-section">
+          <div class="hero-banner" style="display: flex; align-items: center; gap: 28px; padding: 28px;">
+            <img id="albumDetailCover" src="assets/default-cover.svg" alt="Album Cover" style="width: 160px; height: 160px; border-radius: var(--radius-md); object-fit: cover; box-shadow: 0 10px 30px rgba(0,0,0,0.5);">
+            <div style="flex: 1;">
+              <span class="lyrics-mode-badge" id="albumDetailBadge" style="margin-bottom: 8px;">Álbum Oficial de Estudio</span>
+              <h1 id="albumDetailTitle" style="font-size: 28px; font-weight: 800; margin: 4px 0 6px;">Título del Álbum</h1>
+              <p id="albumDetailArtist" style="color: var(--text-dim); font-size: 15px; margin-bottom: 16px;">Artista • Año</p>
+              <div style="display: flex; gap: 12px;">
+                <button class="btn-primary" id="btnPlayFullAlbum">
+                  <svg width="18" height="18" viewBox="0 0 24 24" fill="#fff"><polygon points="5 3 19 12 5 21 5 3"></polygon></svg>
+                  <span>Reproducir Álbum</span>
+                </button>
+                <button class="btn-secondary" id="btnSaveCollection"><span>Guardar en Mis Listas</span></button>
+                <button class="btn-secondary" id="btnDownloadCollection"><span>Descargar todo</span></button>
+                <button class="btn-secondary" id="btnBackToSearch">
+                  <span>← Volver</span>
+                </button>
+              </div>
+            </div>
+          </div>
+
+          <table class="song-table" id="albumTracksTable">
+            <thead>
+              <tr>
+                <th style="width: 40px;">#</th>
+                <th>Título</th>
+                <th>Artista</th>
+                <th style="text-align: right; width: 80px;">Duración</th>
+                <th style="width: 112px;"></th>
+              </tr>
+            </thead>
+            <tbody id="albumTracksList">
+              <!-- Populated via get_album -->
+            </tbody>
+          </table>
+        </section>
+
+        <!-- View: Artist -->
+        <section id="viewArtist" class="view-section">
+          <div class="hero-banner artist-hero">
+            <img id="artistImage" class="artist-hero-img" src="assets/default-cover.svg" alt="Artista">
+            <div style="flex: 1; min-width: 0;">
+              <span class="lyrics-mode-badge" style="margin-bottom: 8px;">Artista</span>
+              <h1 id="artistName" class="artist-hero-name">Artista</h1>
+              <p id="artistListeners" class="artist-hero-meta"></p>
+              <p id="artistDescription" class="artist-hero-desc"></p>
+              <div style="display: flex; gap: 12px; flex-wrap: wrap;">
+                <button class="btn-primary" id="btnPlayArtist">
+                  <svg width="18" height="18" viewBox="0 0 24 24" fill="#fff"><polygon points="5 3 19 12 5 21 5 3"></polygon></svg>
+                  <span>Reproducir</span>
+                </button>
+                <button class="btn-secondary" id="btnArtistAllSongs"><span>Todas sus canciones</span></button>
+                <button class="btn-secondary" id="btnBackFromArtist"><span>← Volver</span></button>
+              </div>
+            </div>
+          </div>
+
+          <div class="section-header">
+            <div><h2 class="section-title">Canciones Populares</h2></div>
+          </div>
+          <table class="song-table" id="artistSongsTable">
+            <thead>
+              <tr>
+                <th style="width: 40px;">#</th>
+                <th>Título</th>
+                <th>Artista</th>
+                <th style="text-align: right; width: 80px;">Duración</th>
+                <th style="width: 112px;"></th>
+              </tr>
+            </thead>
+            <tbody id="artistSongList"></tbody>
+          </table>
+
+          <div id="artistAlbumsSection">
+            <div class="section-header" style="margin-top: 28px;">
+              <div><h2 class="section-title">Álbumes</h2></div>
+            </div>
+            <div class="shelf-row" id="artistAlbumsRow"></div>
+          </div>
+
+          <div id="artistSinglesSection">
+            <div class="section-header">
+              <div><h2 class="section-title">Sencillos y EP</h2></div>
+            </div>
+            <div class="shelf-row" id="artistSinglesRow"></div>
+          </div>
+        </section>
+
+        <!-- View: Listening statistics -->
+        <section id="viewStats" class="view-section">
+          <div class="section-header">
+            <div>
+              <h2 class="section-title">Tus Estadísticas</h2>
+              <span class="section-sub" id="statsSubtitle">Lo que más escuchas</span>
+            </div>
+            <div style="display: flex; gap: 8px;" id="statsPeriods">
+              <button class="eq-preset-pill active" data-period="month">Este mes</button>
+              <button class="eq-preset-pill" data-period="year">Este año</button>
+              <button class="eq-preset-pill" data-period="all">Siempre</button>
+            </div>
+          </div>
+
+          <div id="statsEmpty" class="stats-empty" style="display: none;">
+            Aún no hay datos para este periodo. Una canción cuenta cuando la escuchas al menos 30 segundos.
+          </div>
+
+          <div id="statsContent">
+            <div class="stats-wrapped" id="statsWrapped"></div>
+            <div class="stats-cards" id="statsCards"></div>
+
+            <div class="section-header">
+              <div><h2 class="section-title">Artistas Más Escuchados</h2></div>
+            </div>
+            <div class="shelf-row" id="statsArtistsRow"></div>
+
+            <div class="section-header">
+              <div><h2 class="section-title">Canciones Más Escuchadas</h2></div>
+              <button class="btn-primary" id="btnPlayTopSongs">
+                <svg width="18" height="18" viewBox="0 0 24 24" fill="#fff"><polygon points="5 3 19 12 5 21 5 3"></polygon></svg>
+                <span>Reproducir</span>
+              </button>
+            </div>
+            <table class="song-table">
+              <thead>
+                <tr>
+                  <th style="width: 40px;">#</th>
+                  <th>Título</th>
+                  <th>Artista</th>
+                  <th style="text-align: right; width: 80px;">Duración</th>
+                  <th style="width: 112px;"></th>
+                </tr>
+              </thead>
+              <tbody id="statsSongList"></tbody>
+            </table>
+          </div>
+        </section>
+
+        <!-- View: Settings -->
+        <section id="viewSettings" class="view-section">
+          <div class="section-header">
+            <div>
+              <h2 class="section-title">Ajustes</h2>
+              <span class="section-sub">Apariencia y biblioteca</span>
+            </div>
+          </div>
+
+          <div class="settings-group">
+            <h3 class="settings-title">Tema</h3>
+            <p class="settings-desc">"Como el sistema" sigue el modo claro u oscuro de Windows.</p>
+            <div class="settings-row" id="themeOptions">
+              <button class="eq-preset-pill" data-theme="dark">🌙 Oscuro</button>
+              <button class="eq-preset-pill" data-theme="light">☀️ Claro</button>
+              <button class="eq-preset-pill" data-theme="system">🖥️ Como el sistema</button>
+            </div>
+          </div>
+
+          <div class="settings-group">
+            <h3 class="settings-title">Motor de YouTube (yt-dlp)</h3>
+            <p class="settings-desc">
+              Es la herramienta que obtiene el audio de YouTube. Cuando YouTube cambia, las canciones online dejan de
+              sonar hasta que se actualiza. Si fallan varias canciones seguidas, prueba a actualizarla.
+            </p>
+            <p class="settings-desc" id="ytdlpVersion">Versión instalada: comprobando...</p>
+            <div class="settings-row">
+              <button class="btn-primary" id="btnUpdateYtDlp"><span>Buscar actualización</span></button>
+            </div>
+          </div>
+
+          <div class="settings-group">
+            <h3 class="settings-title">Copia de seguridad de la biblioteca</h3>
+            <p class="settings-desc">
+              Exporta tus favoritos, playlists, historial y estadísticas a un archivo, o añade los de otra copia
+              (se combinan con lo que ya tienes, sin borrar nada). Las descargas y carpetas locales no se incluyen,
+              porque dependen de los archivos de este equipo.
+            </p>
+            <div class="settings-row">
+              <button class="btn-primary" id="btnExportLibrary"><span>Exportar biblioteca</span></button>
+              <button class="btn-secondary" id="btnImportLibrary"><span>Importar biblioteca</span></button>
+            </div>
+          </div>
+
+          <div class="settings-group">
+            <h3 class="settings-title">Estadísticas de escucha</h3>
+            <p class="settings-desc">Se guardan solo en este equipo.</p>
+            <div class="settings-row">
+              <button class="btn-secondary" id="btnResetStats" style="color: #f43f5e;"><span>Borrar estadísticas</span></button>
+            </div>
+          </div>
+        </section>
+
+        <!-- View: Local Music -->
+        <section id="viewLocal" class="view-section">
+          <div class="section-header">
+            <div>
+              <h2 class="section-title">Tu Biblioteca Local</h2>
+              <span class="section-sub" id="localSummaryText">Archivos de audio de tu computadora</span>
+            </div>
+            <div style="display: flex; gap: 10px;">
+              <button class="btn-primary" id="btnScanFolder">
+                <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M22 19a2 2 0 0 1-2 2H4a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h5l2 3h9a2 2 0 0 1 2 2z"></path><line x1="12" y1="11" x2="12" y2="17"></line><line x1="9" y1="14" x2="15" y2="14"></line></svg>
+                <span>Añadir Carpeta</span>
+              </button>
+            </div>
+          </div>
+
+          <div id="localEmptyState" style="text-align: center; padding: 60px 20px; display: none;">
+            <svg width="64" height="64" viewBox="0 0 24 24" fill="none" stroke="var(--text-muted)" stroke-width="1.5" style="margin-bottom: 16px;">
+              <path d="M22 19a2 2 0 0 1-2 2H4a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h5l2 3h9a2 2 0 0 1 2 2z"></path>
+            </svg>
+            <h3 style="font-size: 18px; margin-bottom: 8px;">Aún no has agregado carpetas de música</h3>
+            <p style="color: var(--text-dim); font-size: 13.5px; max-width: 420px; margin: 0 auto 20px;">
+              Haz clic en "Añadir Carpeta" para escanear tus canciones descargadas (MP3, FLAC, WAV, M4A) con sus portadas y metadatos.
+            </p>
+            <button class="btn-primary" id="btnEmptyScan">Seleccionar Carpeta</button>
+          </div>
+
+          <div class="list-toolbar" data-list="local">
+            <input type="search" class="list-filter" placeholder="Buscar en tu música local...">
+            <select class="list-sort" title="Ordenar">
+              <option value="custom">Orden de la carpeta</option>
+              <option value="title">Título (A-Z)</option>
+              <option value="artist">Artista (A-Z)</option>
+              <option value="duration">Duración</option>
+            </select>
+          </div>
+
+          <table class="song-table" id="localSongTable">
+            <thead>
+              <tr>
+                <th style="width: 40px;">#</th>
+                <th>Título</th>
+                <th>Artista</th>
+                <th style="text-align: right; width: 80px;">Duración</th>
+                <th style="width: 112px;"></th>
+              </tr>
+            </thead>
+            <tbody id="localSongList">
+              <!-- Populated via scan -->
+            </tbody>
+          </table>
+        </section>
+
+        <!-- View: Favorites -->
+        <!-- View: Recently Played -->
+        <section id="viewRecent" class="view-section">
+          <div class="section-header">
+            <div>
+              <h2 class="section-title">Reproducidas Recientemente</h2>
+              <span class="section-sub" id="recentSummaryText">0 canciones en tu historial</span>
+            </div>
+            <button class="btn-primary" id="btnPlayAllRecent">
+              <svg width="18" height="18" viewBox="0 0 24 24" fill="#fff"><polygon points="5 3 19 12 5 21 5 3"></polygon></svg>
+              <span>Reproducir Todo</span>
+            </button>
+          </div>
+
+          <div class="list-toolbar" data-list="recent">
+            <input type="search" class="list-filter" placeholder="Buscar en tu historial...">
+            <select class="list-sort" title="Ordenar">
+              <option value="custom">Más recientes primero</option>
+              <option value="title">Título (A-Z)</option>
+              <option value="artist">Artista (A-Z)</option>
+              <option value="duration">Duración</option>
+            </select>
+          </div>
+
+          <table class="song-table">
+            <thead>
+              <tr>
+                <th style="width: 40px;">#</th>
+                <th>Título</th>
+                <th>Artista</th>
+                <th style="text-align: right; width: 80px;">Duración</th>
+                <th style="width: 112px;"></th>
+              </tr>
+            </thead>
+            <tbody id="recentSongList">
+              <!-- Populated via history -->
+            </tbody>
+          </table>
+        </section>
+
+        <section id="viewFavorites" class="view-section">
+          <div class="section-header">
+            <div>
+              <h2 class="section-title">Canciones Favoritas</h2>
+              <span class="section-sub" id="favSummaryText">0 canciones guardadas</span>
+            </div>
+            <button class="btn-primary" id="btnPlayAllFavs">
+              <svg width="18" height="18" viewBox="0 0 24 24" fill="#fff"><polygon points="5 3 19 12 5 21 5 3"></polygon></svg>
+              <span>Reproducir Todo</span>
+            </button>
+          </div>
+
+          <div class="list-toolbar" data-list="favorites">
+            <input type="search" class="list-filter" placeholder="Buscar en tus favoritos...">
+            <select class="list-sort" title="Ordenar">
+              <option value="custom">Orden en que las añadiste</option>
+              <option value="recent">Añadidas recientemente</option>
+              <option value="title">Título (A-Z)</option>
+              <option value="artist">Artista (A-Z)</option>
+              <option value="duration">Duración</option>
+            </select>
+          </div>
+
+          <table class="song-table">
+            <thead>
+              <tr>
+                <th style="width: 40px;">#</th>
+                <th>Título</th>
+                <th>Artista</th>
+                <th style="text-align: right; width: 80px;">Duración</th>
+                <th style="width: 112px;"></th>
+              </tr>
+            </thead>
+            <tbody id="favSongList">
+              <!-- Populated via favorites -->
+            </tbody>
+          </table>
+        </section>
+
+        <!-- View: Offline Downloads -->
+        <section id="viewDownloads" class="view-section">
+          <div class="section-header">
+            <div>
+              <h2 class="section-title">Música Descargada (Offline)</h2>
+              <span class="section-sub" id="downloadsSummaryText">0 canciones descargadas para escuchar sin internet</span>
+            </div>
+            <div style="display: flex; gap: 10px;">
+              <button class="btn-primary" id="btnPlayAllDownloads">
+                <svg width="18" height="18" viewBox="0 0 24 24" fill="#fff"><polygon points="5 3 19 12 5 21 5 3"></polygon></svg>
+                <span>Reproducir Todo</span>
+              </button>
+              <button class="btn-secondary" id="btnOpenDownloadsFolder">
+                <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M22 19a2 2 0 0 1-2 2H4a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h5l2 3h9a2 2 0 0 1 2 2z"></path></svg>
+                <span>Abrir Carpeta</span>
+              </button>
+            </div>
+          </div>
+
+          <div id="downloadsEmptyState" style="text-align: center; padding: 60px 20px; display: none;">
+            <svg width="64" height="64" viewBox="0 0 24 24" fill="none" stroke="var(--text-muted)" stroke-width="1.5" style="margin-bottom: 16px;">
+              <path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4"></path><polyline points="7 10 12 15 17 10"></polyline><line x1="12" y1="15" x2="12" y2="3"></line>
+            </svg>
+            <h3 style="font-size: 18px; margin-bottom: 8px;">Aún no has descargado canciones</h3>
+            <p style="color: var(--text-dim); font-size: 13.5px; max-width: 440px; margin: 0 auto 20px;">
+              Haz clic en el icono de descarga (⬇) en cualquier canción para guardarla en tu disco y escucharla cuando no tengas conexión a internet.
+            </p>
+          </div>
+
+          <div class="list-toolbar" data-list="downloads">
+            <input type="search" class="list-filter" placeholder="Buscar en tus descargas...">
+            <select class="list-sort" title="Ordenar">
+              <option value="custom">Orden de descarga</option>
+              <option value="recent">Descargadas recientemente</option>
+              <option value="title">Título (A-Z)</option>
+              <option value="artist">Artista (A-Z)</option>
+              <option value="duration">Duración</option>
+            </select>
+          </div>
+
+          <table class="song-table" id="downloadsSongTable">
+            <thead>
+              <tr>
+                <th style="width: 40px;">#</th>
+                <th>Título</th>
+                <th>Artista</th>
+                <th style="text-align: right; width: 80px;">Duración</th>
+                <th style="width: 100px; text-align: right;">Acciones</th>
+              </tr>
+            </thead>
+            <tbody id="downloadsSongList">
+              <!-- Populated via downloads -->
+            </tbody>
+          </table>
+        </section>
+
+        <!-- View: Single Playlist -->
+        <section id="viewPlaylist" class="view-section">
+          <div class="hero-banner playlist-hero">
+            <div class="playlist-cover" id="playlistCover" title="Cambiar portada"></div>
+            <div style="flex: 1; min-width: 0;">
+              <span class="lyrics-mode-badge" style="margin-bottom: 8px;">Tu Playlist</span>
+              <h1 class="playlist-hero-title" id="playlistTitle">Mi Playlist</h1>
+              <p class="playlist-hero-desc" id="playlistDesc">Lista personalizada</p>
+              <div style="display: flex; gap: 10px; flex-wrap: wrap;">
+                <button class="btn-primary" id="btnPlayCurrentPlaylist">
+                  <svg width="18" height="18" viewBox="0 0 24 24" fill="#fff"><polygon points="5 3 19 12 5 21 5 3"></polygon></svg>
+                  <span>Reproducir</span>
+                </button>
+                <button class="btn-secondary" id="btnEditPlaylist"><span>Editar</span></button>
+                <button class="btn-secondary" id="btnPlaylistCover"><span>Portada</span></button>
+                <button class="btn-secondary" id="btnDownloadPlaylist"><span>Descargar todo</span></button>
+                <button class="btn-secondary" id="btnDeletePlaylist" style="color: #f43f5e;">
+                  <span>Eliminar Lista</span>
+                </button>
+              </div>
+            </div>
+          </div>
+
+          <div class="list-toolbar" data-list="playlist">
+            <input type="search" class="list-filter" placeholder="Buscar en esta playlist...">
+            <select class="list-sort" title="Ordenar">
+              <option value="custom">Orden personalizado (arrastra para mover)</option>
+              <option value="recent">Añadidas recientemente</option>
+              <option value="title">Título (A-Z)</option>
+              <option value="artist">Artista (A-Z)</option>
+              <option value="duration">Duración</option>
+            </select>
+          </div>
+
+          <table class="song-table">
+            <thead>
+              <tr>
+                <th style="width: 40px;">#</th>
+                <th>Título</th>
+                <th>Artista</th>
+                <th style="text-align: right; width: 80px;">Duración</th>
+                <th style="width: 112px;"></th>
+              </tr>
+            </thead>
+            <tbody id="playlistSongList">
+              <!-- Populated via current playlist -->
+            </tbody>
+          </table>
+        </section>
+      </main>
+    </div>
+
+    <!-- Bottom Player Dock -->
+    <footer class="player-bar">
+      <!-- Left Track Info -->
+      <div class="player-track-info">
+        <div class="player-cover-wrap">
+          <img id="playerCoverImg" class="player-cover" src="assets/default-cover.svg" alt="Cover">
+        </div>
+        <div class="player-text">
+          <span id="playerTrackTitle" class="player-title">Aura Music</span>
+          <span id="playerTrackArtist" class="player-artist">Selecciona una canción</span>
+        </div>
+        <button id="btnPlayerLike" class="btn-player-like" title="Marcar como favorita">
+          <svg viewBox="0 0 24 24" fill="none" stroke-width="2"><path d="M20.84 4.61a5.5 5.5 0 0 0-7.78 0L12 5.67l-1.06-1.06a5.5 5.5 0 0 0-7.78 7.78l1.06 1.06L12 21.23l7.78-7.78 1.06-1.06a5.5 5.5 0 0 0 0-7.78z"></path></svg>
+        </button>
+        <button id="btnPlayerDownload" class="btn-player-like" title="Descargar canción (Escuchar Offline)">
+          <svg viewBox="0 0 24 24" fill="none" stroke-width="2"><path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4"></path><polyline points="7 10 12 15 17 10"></polyline><line x1="12" y1="15" x2="12" y2="3"></line></svg>
+        </button>
+      </div>
+
+      <!-- Center Controls -->
+      <div class="player-center">
+        <div class="player-controls">
+          <button id="btnShuffle" class="btn-control" title="Reproducción aleatoria">
+            <svg viewBox="0 0 24 24" fill="none" stroke-width="2"><polyline points="16 3 21 3 21 8"></polyline><line x1="4" y1="20" x2="21" y2="3"></line><polyline points="21 16 21 21 16 21"></polyline><line x1="15" y1="15" x2="21" y2="21"></line><line x1="4" y1="4" x2="9" y2="9"></line></svg>
+          </button>
+          <button id="btnPrev" class="btn-control" title="Anterior (Shift+Left)">
+            <svg viewBox="0 0 24 24" fill="none" stroke-width="2"><polygon points="19 20 9 12 19 4 19 20"></polygon><line x1="5" y1="19" x2="5" y2="5"></line></svg>
+          </button>
+          <button id="btnPlayPause" class="btn-control-play" title="Reproducir / Pausa (Space)">
+            <svg id="iconPlay" viewBox="0 0 24 24"><polygon points="5 3 19 12 5 21 5 3"></polygon></svg>
+            <svg id="iconPause" viewBox="0 0 24 24" style="display:none;"><rect x="6" y="4" width="4" height="16"></rect><rect x="14" y="4" width="4" height="16"></rect></svg>
+          </button>
+          <button id="btnNext" class="btn-control" title="Siguiente (Shift+Right)">
+            <svg viewBox="0 0 24 24" fill="none" stroke-width="2"><polygon points="5 4 15 12 5 20 5 4"></polygon><line x1="19" y1="5" x2="19" y2="19"></line></svg>
+          </button>
+          <button id="btnRepeat" class="btn-control" title="Repetir">
+            <svg viewBox="0 0 24 24" fill="none" stroke-width="2"><polyline points="17 1 21 5 17 9"></polyline><path d="M3 11V9a4 4 0 0 1 4-4h14"></path><polyline points="7 23 3 19 7 15"></polyline><path d="M21 13v2a4 4 0 0 1-4 4H3"></path></svg>
+          </button>
+        </div>
+
+        <div class="player-progress-row">
+          <span id="timeCurrent" class="time-stamp">0:00</span>
+          <div id="progressTrackWrap" class="progress-track-wrapper">
+            <div class="progress-track-bg">
+              <div id="progressBuffered" class="progress-buffered"></div>
+              <div id="progressFill" class="progress-fill"></div>
+            </div>
+            <div id="progressThumb" class="progress-thumb"></div>
+          </div>
+          <span id="timeTotal" class="time-stamp">0:00</span>
+        </div>
+      </div>
+
+      <!-- Right Tools -->
+      <div class="player-right">
+        <button id="btnLyricsToggle" class="btn-tool" title="Letras en tiempo real (L)">
+          <!-- Speech bubble with quote icon like Apple Music -->
+          <svg viewBox="0 0 24 24" fill="none" stroke-width="2"><path d="M21 15a2 2 0 0 1-2 2H7l-4 4V5a2 2 0 0 1 2-2h14a2 2 0 0 1 2 2z"></path><path d="M8 9h.01"></path><path d="M12 9h.01"></path><path d="M16 9h.01"></path></svg>
+        </button>
+        <button id="btnEqualizerToggle" class="btn-tool" title="Ecualizador de 10 Bandas (E)">
+          <svg viewBox="0 0 24 24" fill="none" stroke-width="2"><line x1="4" y1="21" x2="4" y2="14"></line><line x1="4" y1="10" x2="4" y2="3"></line><line x1="12" y1="21" x2="12" y2="12"></line><line x1="12" y1="8" x2="12" y2="3"></line><line x1="20" y1="21" x2="20" y2="16"></line><line x1="20" y1="12" x2="20" y2="3"></line><line x1="1" y1="14" x2="7" y2="14"></line><line x1="9" y1="8" x2="15" y2="8"></line><line x1="17" y1="16" x2="23" y2="16"></line></svg>
+        </button>
+        <button id="btnQueueToggle" class="btn-tool" title="Cola de reproducción">
+          <svg viewBox="0 0 24 24" fill="none" stroke-width="2"><line x1="8" y1="6" x2="21" y2="6"></line><line x1="8" y1="12" x2="21" y2="12"></line><line x1="8" y1="18" x2="21" y2="18"></line><line x1="3" y1="6" x2="3.01" y2="6"></line><line x1="3" y1="12" x2="3.01" y2="12"></line><line x1="3" y1="18" x2="3.01" y2="18"></line></svg>
+        </button>
+        <button id="btnMiniPlayer" class="btn-tool" title="Mini reproductor">
+          <svg viewBox="0 0 24 24" fill="none" stroke-width="2"><rect x="2" y="4" width="20" height="16" rx="2"></rect><rect x="12" y="12" width="8" height="6" rx="1"></rect></svg>
+        </button>
+        <button id="btnEffectsToggle" class="btn-tool" title="Efectos de audio (X)">
+          <!-- Waveform / Effects icon -->
+          <svg viewBox="0 0 24 24" fill="none" stroke-width="2"><path d="M12 3v18M6 8v8M18 8v8M3 12h2M19 12h2M8 5v14M16 5v14"/></svg>
+        </button>
+        <div class="volume-wrapper">
+          <button id="btnVolumeMute" class="btn-volume" title="Silenciar (M)">
+            <svg id="iconVolHigh" viewBox="0 0 24 24" fill="none" stroke-width="2"><polygon points="11 5 6 9 2 9 2 15 6 15 11 19 11 5"></polygon><path d="M19.07 4.93a10 10 0 0 1 0 14.14M15.54 8.46a5 5 0 0 1 0 7.07"></path></svg>
+            <svg id="iconVolMuted" viewBox="0 0 24 24" fill="none" stroke-width="2" style="display:none;"><polygon points="11 5 6 9 2 9 2 15 6 15 11 19 11 5"></polygon><line x1="23" y1="9" x2="17" y2="15"></line><line x1="17" y1="9" x2="23" y2="15"></line></svg>
+          </button>
+          <div id="volumeSliderWrap" class="volume-slider-wrap">
+            <div class="volume-bg">
+              <div id="volumeFill" class="volume-fill"></div>
+            </div>
+          </div>
+        </div>
+      </div>
+    </footer>
+
+    <!-- Slide-over Queue Drawer -->
+    <aside id="queueDrawer" class="queue-drawer">
+      <div class="queue-header">
+        <h3 class="queue-title">Cola de Reproducción</h3>
+        <div class="queue-actions">
+          <label class="queue-autoplay" title="Al terminar la cola, sigue con canciones parecidas">
+            <input type="checkbox" id="autoplayToggle" checked>
+            <span>Autoplay</span>
+          </label>
+          <button id="btnClearQueue" class="btn-queue-action">Limpiar</button>
+          <button id="btnCloseQueue" class="btn-queue-action" style="font-weight: 700;">✕</button>
+        </div>
+      </div>
+      <div class="queue-list" id="queueList">
+        <!-- Upcoming queue tracks -->
+      </div>
+    </aside>
+
+    <!-- Apple Music Style Karaoke Lyrics Screen -->
+    <div id="lyricsOverlay" class="lyrics-overlay">
+      <button id="btnCloseLyrics" class="btn-close-lyrics" title="Cerrar (L / Esc)">✕</button>
+      <button id="btnNowPlayingFullscreen" class="btn-close-lyrics btn-np-fullscreen" title="Pantalla completa (F)">⛶</button>
+      <div class="lyrics-container">
+        <div class="lyrics-left-pane">
+          <img id="lyricsHeroCover" class="lyrics-hero-cover" src="assets/default-cover.svg" alt="Cover">
+          <div class="lyrics-meta-group">
+            <span class="lyrics-mode-badge">Reproduciendo ahora</span>
+            <h2 id="lyricsHeroTitle" class="lyrics-hero-title">Título de la Canción</h2>
+            <p id="lyricsHeroArtist" class="lyrics-hero-artist">Artista</p>
+          </div>
+          <div id="npUpNext" class="np-up-next" style="display: none;">
+            <span class="np-up-next-label">A continuación</span>
+            <div class="np-up-next-row">
+              <img id="npUpNextCover" src="assets/default-cover.svg" alt="">
+              <div class="np-up-next-text">
+                <div id="npUpNextTitle" class="np-up-next-title"></div>
+                <div id="npUpNextArtist" class="np-up-next-artist"></div>
+              </div>
+            </div>
+          </div>
+        </div>
+        <div class="lyrics-right-pane" id="lyricsScrollContainer">
+          <!-- Lyrics lines injected dynamically -->
+        </div>
+      </div>
+    </div>
+
+    <!-- 10-Band Equalizer Modal -->
+    <div id="equalizerModal" class="modal-overlay">
+      <div class="modal-card equalizer-modal-content">
+        <div class="modal-header">
+          <h3 class="modal-title">Ecualizador Pro de 10 Bandas</h3>
+          <button id="btnCloseEqModal" class="btn-modal-close">✕</button>
+        </div>
+
+        <div class="eq-presets-bar" id="eqPresetsBar">
+          <button class="eq-preset-pill active" data-preset="Plano">Plano</button>
+          <button class="eq-preset-pill" data-preset="Bajos Potentes">Bajos Potentes</button>
+          <button class="eq-preset-pill" data-preset="Electrónica">Electrónica</button>
+          <button class="eq-preset-pill" data-preset="Rock">Rock</button>
+          <button class="eq-preset-pill" data-preset="Pop">Pop</button>
+          <button class="eq-preset-pill" data-preset="Acústico">Acústico</button>
+          <button class="eq-preset-pill" data-preset="Voces Claras">Voces Claras</button>
+          <button class="eq-preset-pill" data-preset="En Vivo">En Vivo</button>
+        </div>
+
+        <div class="eq-bands-container" id="eqBandsContainer">
+          <div class="eq-grid-line plus12"></div>
+          <div class="eq-grid-line zero"></div>
+          <div class="eq-grid-line minus12"></div>
+          <!-- 10 bands injected dynamically -->
+        </div>
+
+        <div class="eq-features-row">
+          <div class="eq-status-text">Motor Web Audio: <span>Activo a 48kHz</span></div>
+          <button class="btn-secondary" id="btnResetEq" style="padding: 6px 14px; font-size: 12px;">Restablecer a Plano</button>
+        </div>
+      </div>
+    </div>
+
+    <!-- Create Playlist Modal -->
+    <div id="createPlaylistModal" class="modal-overlay">
+      <div class="modal-card">
+        <div class="modal-header">
+          <h3 class="modal-title" id="createPlaylistModalTitle">Crear Nueva Playlist</h3>
+          <button id="btnCloseCreatePlModal" class="btn-modal-close">✕</button>
+        </div>
+        <input type="text" id="inputPlaylistName" class="modal-input" placeholder="Nombre de la playlist..." autofocus>
+        <input type="text" id="inputPlaylistDesc" class="modal-input" placeholder="Descripción opcional...">
+        <div class="modal-footer">
+          <button class="btn-secondary" id="btnCancelCreatePl">Cancelar</button>
+          <button class="btn-primary" id="btnConfirmCreatePl">Crear Playlist</button>
+        </div>
+      </div>
+    </div>
+
+    <!-- Import a YouTube Music playlist by link -->
+    <div id="importPlaylistModal" class="modal-overlay">
+      <div class="modal-card">
+        <div class="modal-header">
+          <h3 class="modal-title">Importar Playlist</h3>
+          <button id="btnCloseImportModal" class="btn-modal-close">✕</button>
+        </div>
+        <p style="color: var(--text-dim); font-size: 13px; margin-bottom: 12px;">
+          Pega el enlace de una playlist o álbum público de <b>Spotify</b>, <b>Apple Music</b>, <b>Deezer</b> o <b>YouTube Music</b>,
+          o importa un archivo exportado de otra app (CSV de Exportify o TuneMyMusic, M3U, TXT o XML de Apple Music/iTunes).
+          Cada canción se busca en YouTube Music.
+        </p>
+        <input type="text" id="inputImportUrl" class="modal-input" placeholder="https://open.spotify.com/playlist/...">
+        <div id="importStatus" class="import-status"></div>
+        <div class="modal-footer">
+          <button class="btn-secondary" id="btnImportFile" style="margin-right: auto;">Desde un archivo…</button>
+          <button class="btn-secondary" id="btnCancelImport">Cancelar</button>
+          <button class="btn-primary" id="btnConfirmImport">Importar</button>
+        </div>
+      </div>
+    </div>
+
+    <!-- Add Track to Playlist Picker Modal -->
+    <div id="addToPlaylistModal" class="modal-overlay">
+      <div class="modal-card">
+        <div class="modal-header">
+          <h3 class="modal-title">Añadir a Playlist</h3>
+          <button id="btnCloseAddToPlModal" class="btn-modal-close">✕</button>
+        </div>
+        <div id="modalPlaylistsList" style="display: flex; flex-direction: column; gap: 8px; max-height: 250px; overflow-y: auto; margin-bottom: 16px;">
+          <!-- User playlists -->
+        </div>
+        <div class="modal-footer">
+          <button class="btn-secondary" id="btnCancelAddToPl">Cancelar</button>
+        </div>
+      </div>
+    </div>
+
+    <!-- ══ Audio Effects Modal ══════════════════════════════════════ -->
+    <div id="effectsModal" class="modal-overlay">
+      <div class="modal-card effects-modal-content">
+        <div class="modal-header">
+          <h3 class="modal-title">🎛️ Efectos de Audio</h3>
+          <button id="btnCloseEffectsModal" class="btn-modal-close">✕</button>
+        </div>
+
+        <!-- CROSSFADE -->
+        <div class="effects-section">
+          <div class="effects-section-title">Fundido Cruzado (Crossfade)</div>
+          <div class="effects-row">
+            <div class="effects-row-label">
+              Segundos
+              <small>Transición suave entre canciones</small>
+            </div>
+            <input type="range" id="crossfadeSlider" class="effects-slider" min="0" max="6" step="1" value="0">
+            <span id="crossfadeValue" class="effects-slider-value">OFF</span>
+          </div>
+        </div>
+
+        <div class="effects-divider"></div>
+
+        <!-- NORMALIZATION -->
+        <div class="effects-section">
+          <div class="effects-section-title">Normalización de Volumen</div>
+          <div class="effects-row">
+            <div class="effects-row-label">
+              Activar
+              <small>Equilibra el nivel entre canciones</small>
+            </div>
+            <label class="toggle-switch">
+              <input type="checkbox" id="normalizationToggle">
+              <span class="toggle-track"></span>
+            </label>
+          </div>
+        </div>
+
+        <div class="effects-divider"></div>
+
+        <!-- REAL-TIME EFFECTS -->
+        <div class="effects-section">
+          <div class="effects-section-title">Efectos en Tiempo Real</div>
+          <div class="effects-presets">
+            <button class="effect-pill" id="effectSlow" data-effect="slowed">🐢 Slowed + Reverb</button>
+            <button class="effect-pill active" id="effectNormal" data-effect="normal">▶ Normal</button>
+            <button class="effect-pill" id="effectFast" data-effect="sped">🐇 Sped Up</button>
+          </div>
+          <div class="effects-row" style="margin-top: 14px;">
+            <div class="effects-row-label">
+              Velocidad personalizada
+              <small>Ajuste manual de velocidad</small>
+            </div>
+            <input type="range" id="speedSlider" class="effects-slider" min="0.25" max="2.0" step="0.05" value="1.0">
+            <span id="speedValue" class="effects-slider-value">1.0×</span>
+          </div>
+          <div class="effects-row">
+            <div class="effects-row-label">
+              Reverberación
+              <small>Nivel de reverb independiente</small>
+            </div>
+            <label class="toggle-switch">
+              <input type="checkbox" id="reverbToggle">
+              <span class="toggle-track"></span>
+            </label>
+            <input type="range" id="reverbWetSlider" class="effects-slider" min="0" max="1" step="0.05" value="0.35" style="margin-left: 10px;">
+            <span id="reverbWetValue" class="effects-slider-value">35%</span>
+          </div>
+        </div>
+
+        <div class="effects-divider"></div>
+
+        <!-- SLEEP TIMER -->
+        <div class="effects-section">
+          <div class="effects-section-title">
+            Temporizador de Apagado
+            <span id="sleepCountdown" class="sleep-countdown" style="display:none;">
+              <svg viewBox="0 0 24 24"><circle cx="12" cy="12" r="10"/><polyline points="12 6 12 12 16 14"/></svg>
+              <span id="sleepCountdownText">00:00</span>
+            </span>
+          </div>
+          <div class="sleep-pills">
+            <button class="sleep-pill active" id="sleepOff" data-minutes="0">Apagado</button>
+            <button class="sleep-pill" data-minutes="15">15 min</button>
+            <button class="sleep-pill" data-minutes="30">30 min</button>
+            <button class="sleep-pill" data-minutes="45">45 min</button>
+            <button class="sleep-pill" data-minutes="60">60 min</button>
+          </div>
+        </div>
+
+      </div>
+    </div>
+  </div>
+
+  <!-- Application Logic Scripts -->
+  <script src="js/audio.js"></script>
+  <script src="js/lyrics.js"></script>
+  <script src="js/visualizer.js"></script>
+  <script src="js/app.js"></script>
+</body>
+</html>

@@ -1,0 +1,97 @@
+# Aura Music 🎵✨
+
+Una aplicación de escritorio para reproducción de música personal y streaming de alta fidelidad, inspirada en lo mejor de **Apple Music** y **Spotify**, diseñada para ser **ultra rápida**, **sin ningún anuncio publicitario** y con un consumo de recursos mínimo.
+
+---
+
+## 🌟 Características Principales
+
+### 1. 100% Sin Publicidad ni Interrupciones
+- Streaming directo de audio con decodificación de alta fidelidad (Opus/M4A).
+- Sin banners, sin anuncios de audio intermedios ni pantallas de suscripción.
+
+### 2. Sincronización de Letras Estilo Karaoke (Apple Music)
+- Letras sincronizadas milisegundo a milisegundo mediante el protocolo abierto LRCLIB.
+- Resaltado dinámico y suave de la línea actual.
+- **Interactivo:** Haz clic en cualquier verso para saltar inmediatamente a ese segundo de la canción.
+
+### 3. Aura Visual Dinámica (Dynamic Ambient Mesh)
+- Lienzo acelerado por hardware que extrae la paleta de colores de la portada del álbum actual.
+- Genera un fondo reactivo con gradientes fluidos y desenfoque acrílico, similar al efecto de Apple Music en macOS e iOS.
+- Visualizador de ondas de espectro integrado.
+
+### 4. Biblioteca de Música Local
+- Escaneo recursivo y veloz de cualquier carpeta en tu disco (`.mp3`, `.flac`, `.wav`, `.m4a`, `.ogg`, `.aac`, `.opus`).
+- Extracción automática de portadas incrustadas, títulos, artistas, álbumes y metadatos con `music-metadata`.
+
+### 5. Ecualizador Profesional de 10 Bandas (Web Audio API)
+- 10 bandas de frecuencia ajustables: 32Hz, 64Hz, 125Hz, 250Hz, 500Hz, 1kHz, 2kHz, 4kHz, 8kHz, 16kHz.
+- Presets preconfigurados con un clic: *Plano*, *Bajos Potentes*, *Electrónica*, *Rock*, *Pop*, *Acústico*, *Voces Claras* y *En Vivo*.
+- Procesamiento en hilo de audio dedicado sin impacto en la fluidez de la interfaz.
+
+### 6. Controles Multimedia de Windows y Accesos Rápidos
+- Compatible con las teclas multimedia físicas del teclado (Play, Pause, Anterior, Siguiente).
+- Compatible con el flyout nativo de Windows (MediaSession API).
+- **Atajos de teclado:**
+  - `Espacio`: Reproducir / Pausar
+  - `Ctrl + Flecha Derecha`: Siguiente canción
+  - `Ctrl + Flecha Izquierda`: Canción anterior (o reiniciar)
+  - `F`: Pantalla completa en "Reproduciendo ahora"
+  - `X`: Abrir / Cerrar Efectos de audio
+  - `Ctrl + Flecha Arriba / Abajo`: Subir / Bajar volumen
+  - `Ctrl + K`: Enfocar barra de búsqueda
+  - `L`: Abrir / Cerrar vista de Letras
+  - `E`: Abrir / Cerrar Ecualizador
+  - `M`: Silenciar / Activar sonido
+  - `Esc`: Cerrar modales o vista de letras
+
+### 7. Optimización Extrema
+- **Pre-fetch proactivo:** Mientras escuchas una canción, la siguiente en cola se resuelve en segundo plano para transición inmediata (0 segundos de espera).
+- **Caché en memoria:** Las resoluciones se guardan en memoria para reproducción instantánea.
+- **Persistencia local:** Favoritos, playlists, historial, estadísticas y ajustes se guardan en `%APPDATA%\aura-music\aura_library.json` (con una copia de la versión anterior en `aura_library.json.bak`). Las descargas están en `%APPDATA%\aura-music\downloads`.
+
+### 8. Descubrir y Organizar
+- **Inicio dinámico** con recomendaciones de YouTube Music, géneros y estados de ánimo, y lo escuchado recientemente.
+- **Páginas de artista**, sugerencias al buscar, radio de una canción y **reproducción automática** al terminar la cola.
+- **Cola editable** (quitar y arrastrar), menú de cada canción (clic derecho o "⋯") y "Reproducir a continuación".
+- **Playlists** con portada, reordenables, y "Descargar todo".
+- **Importar playlists** desde Spotify, Apple Music, Deezer o YouTube Music (por enlace) y desde archivos CSV, M3U, TXT o XML de otras apps.
+- **Estadísticas** de escucha (mes, año, siempre), **tema claro u oscuro**, mini reproductor, icono en la bandeja y copia de seguridad de la biblioteca.
+
+---
+
+## 📦 Requisitos
+
+- **Node.js** (para Electron): https://nodejs.org
+- **Python 3** con las librerías de `requirements.txt` (para la música online). Sin ellas, solo funciona la música local.
+
+`iniciar-aura-music.bat` instala lo que falte la primera vez. Para hacerlo a mano:
+
+```powershell
+npm install
+python -m pip install --user -r requirements.txt
+```
+
+Si las canciones online dejan de sonar, normalmente es porque YouTube cambió algo: actualiza yt-dlp en **Ajustes → Motor de YouTube → Buscar actualización**.
+
+---
+
+## 🚀 Cómo Iniciar la Aplicación
+
+Puedes iniciarla de dos formas:
+
+1. **Doble clic:** Ejecuta el archivo `iniciar-aura-music.bat`.
+2. **Desde la terminal:**
+   ```powershell
+   cd "C:\Users\Cesar\.gemini\antigravity\scratch\aura-music"
+   npm.cmd start
+   ```
+
+---
+
+## 🛠️ Tecnologías Utilizadas
+
+- **Shell:** Electron 45 (Aceleración por GPU, Ventana Frameless personalizada)
+- **Audio Engine:** HTML5 Audio + Web Audio API DSP (10-Band BiquadFilter, AnalyserNode)
+- **Streaming & Metadata:** Python yt-dlp daemon + yt-search + music-metadata
+- **Letras:** API LRCLIB (LRC Parser con interpolación temporal)

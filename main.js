@@ -1,0 +1,1459 @@
+const { app, BrowserWindow, ipcMain, dialog, protocol, shell, net, Tray, Menu, nativeImage } = require('electron');
+const path = require('path');
+const { pathToFileURL } = require('url');
+const fs = require('fs');
+const { Readable } = require('stream');
+const { spawn, execFile } = require('child_process');
+const yts = require('yt-search');
+const mm = require('music-metadata');
+
+// ── IPC security ────────────────────────────────────────────────
+// Only the app's own page may call the main process. The window can't navigate away
+// (see createWindow), so this is a second line of defence.
+const appPageUrl = pathToFileURL(path.join(__dirname, 'src', 'index.html')).href.toLowerCase();
+
+function isTrustedSender(event) {
+  const url = (event.senderFrame && event.senderFrame.url) || '';
+  return url.split(/[?#]/)[0].toLowerCase() === appPageUrl;
+}
+
+function handleIpc(channel, handler) {
+  ipcMain.handle(channel, (event, ...args) => {
+    if (!isTrustedSender(event)) throw new Error('Origen no permitido');
+    return handler(event, ...args);
+  });
+}
+
+// YouTube video IDs: anything else must never reach yt-dlp, which would treat it as a URL
+const isVideoId = (id) => typeof id === 'string' && /^[A-Za-z0-9_-]{11}$/.test(id);
+
+// Allow autoplay without requiring user gesture (critical for seamless track transitions)
+app.commandLine.appendSwitch('autoplay-policy', 'no-user-gesture-required');
+
+// aura-media:// serves audio to the renderer with CORS headers, so Web Audio
+// (EQ, visualizer, normalization) works without disabling webSecurity
+protocol.registerSchemesAsPrivileged([{
+  scheme: 'aura-media',
+  privileges: { standard: true, secure: true, supportFetchAPI: true, corsEnabled: true, stream: true }
+}]);
+
+const MEDIA_MIME_TYPES = {
+  '.mp3': 'audio/mpeg',
+  '.flac': 'audio/flac',
+  '.wav': 'audio/wav',
+  '.m4a': 'audio/mp4',
+  '.ogg': 'audio/ogg',
+  '.aac': 'audio/aac',
+  '.opus': 'audio/ogg',
+  '.wma': 'audio/x-ms-wma',
+  '.webm': 'audio/webm'
+};
+const REMOTE_MEDIA_HOST = /(^|\.)googlevideo\.com$/i;
+const CORS_HEADERS = { 'Access-Control-Allow-Origin': '*', 'Access-Control-Expose-Headers': 'Content-Length, Content-Range, Accept-Ranges' };
+
+async function serveLocalMedia(filePath, request) {
+  const mime = MEDIA_MIME_TYPES[path.extname(filePath).toLowerCase()];
+  if (!mime) return new Response('Forbidden', { status: 403, headers: CORS_HEADERS });
+
+  const stats = await fs.promises.stat(filePath);
+  if (!stats.isFile()) return new Response('Not found', { status: 404, headers: CORS_HEADERS });
+
+  const size = stats.size;
+  const headers = { ...CORS_HEADERS, 'Content-Type': mime, 'Accept-Ranges': 'bytes' };
+  const match = /^bytes=(\d*)-(\d*)$/.exec(request.headers.get('range') || '');
+
+  if (match && size > 0) {
+    let start = match[1] ? parseInt(match[1], 10) : 0;
+    let end = match[2] ? Math.min(parseInt(match[2], 10), size - 1) : size - 1;
+    if (!match[1] && match[2]) {
+      // Suffix range: last N bytes
+      start = Math.max(size - parseInt(match[2], 10), 0);
+      end = size - 1;
+    }
+    if (start > end || start >= size) {
+      return new Response(null, { status: 416, headers: { ...headers, 'Content-Range': `bytes */${size}` } });
+    }
+    headers['Content-Range'] = `bytes ${start}-${end}/${size}`;
+    headers['Content-Length'] = String(end - start + 1);
+    return new Response(Readable.toWeb(fs.createReadStream(filePath, { start, end })), { status: 206, headers });
+  }
+
+  headers['Content-Length'] = String(size);
+  return new Response(Readable.toWeb(fs.createReadStream(filePath)), { status: 200, headers });
+}
+
+async function proxyRemoteMedia(target, request) {
+  let url;
+  try {
+    url = new URL(target);
+  } catch (e) {
+    return new Response('Bad request', { status: 400, headers: CORS_HEADERS });
+  }
+  if (url.protocol !== 'https:' || !REMOTE_MEDIA_HOST.test(url.hostname)) {
+    return new Response('Forbidden', { status: 403, headers: CORS_HEADERS });
+  }
+
+  const upstreamHeaders = {};
+  const range = request.headers.get('range');
+  if (range) upstreamHeaders.Range = range;
+
+  const upstream = await net.fetch(url.href, { headers: upstreamHeaders });
+  const headers = { ...CORS_HEADERS };
+  for (const name of ['content-type', 'content-length', 'content-range', 'accept-ranges']) {
+    const value = upstream.headers.get(name);
+    if (value) headers[name] = value;
+  }
+  return new Response(upstream.body, { status: upstream.status, headers });
+}
+
+function registerMediaProtocol() {
+  protocol.handle('aura-media', async (request) => {
+    try {
+      const url = new URL(request.url);
+      if (url.hostname === 'local') {
+        return await serveLocalMedia(url.searchParams.get('p') || '', request);
+      }
+      if (url.hostname === 'remote') {
+        return await proxyRemoteMedia(url.searchParams.get('u') || '', request);
+      }
+      return new Response('Not found', { status: 404, headers: CORS_HEADERS });
+    } catch (err) {
+      console.error('aura-media error:', err.message);
+      return new Response('Error', { status: 500, headers: CORS_HEADERS });
+    }
+  });
+}
+
+let mainWindow = null;
+let streamResolverProcess = null;
+let resolverError = null; // last startup problem, for the renderer to show
+const streamCache = new Map(); // videoId -> { url, expiresAt }
+let requestId = 0;
+const pendingRequests = new Map();
+
+// Path for persistent user data & offline downloads
+const userDataPath = app.getPath('userData');
+const libraryDataFile = path.join(userDataPath, 'aura_library.json');
+const libraryBackupFile = libraryDataFile + '.bak';
+const downloadsPath = path.join(userDataPath, 'downloads');
+
+// Only one instance: a second launch focuses the existing window instead of
+// starting another resolver and writing the same library file
+const gotSingleInstanceLock = app.requestSingleInstanceLock();
+if (!gotSingleInstanceLock) {
+  app.quit();
+} else {
+  app.on('second-instance', () => {
+    if (mainWindow) {
+      if (mainWindow.isMinimized()) mainWindow.restore();
+      mainWindow.show();
+      mainWindow.focus();
+    }
+  });
+}
+
+// Ensure data and download directories exist
+function ensureStorage() {
+  if (!fs.existsSync(userDataPath)) {
+    fs.mkdirSync(userDataPath, { recursive: true });
+  }
+  if (!fs.existsSync(downloadsPath)) {
+    fs.mkdirSync(downloadsPath, { recursive: true });
+  }
+}
+
+// Leftovers of interrupted yt-dlp downloads. Runs at startup, while this is the
+// only instance and no download can be in progress.
+async function cleanPartialDownloads() {
+  try {
+    for (const file of await fs.promises.readdir(downloadsPath)) {
+      if (/\.(part|ytdl)$|\.part-Frag\d+/i.test(file)) {
+        await fs.promises.unlink(path.join(downloadsPath, file)).catch(() => {});
+      }
+    }
+  } catch (err) {
+    console.warn('Could not clean partial downloads:', err.message);
+  }
+}
+
+// Start persistent Python stream resolver daemon
+function startResolverDaemon() {
+  const scriptPath = path.join(__dirname, 'stream_resolver.py');
+  try {
+    streamResolverProcess = spawn('python', [scriptPath, '--daemon'], {
+      windowsHide: true,
+      stdio: ['pipe', 'pipe', 'pipe']
+    });
+
+    const proc = streamResolverProcess;
+    let buffer = '';
+    let isReady = false;
+    let stderrTail = '';
+
+    // Without this listener a missing Python would be an uncaught exception
+    proc.on('error', (err) => {
+      console.error('Stream resolver daemon error:', err.message);
+      if (streamResolverProcess === proc) streamResolverProcess = null;
+      failPendingRequests('El servicio de música no está disponible');
+      if (err.code === 'ENOENT') {
+        notifyResolverError('No se encontró Python: la música online no funcionará hasta instalarlo');
+      }
+    });
+    proc.stdin?.on('error', (err) => {
+      console.error('Stream resolver stdin error:', err.message);
+    });
+
+    proc.stdout.on('data', (data) => {
+      buffer += data.toString();
+      const lines = buffer.split('\n');
+      buffer = lines.pop(); // keep remainder
+
+      for (const line of lines) {
+        const trimmed = line.trim();
+        if (trimmed === 'READY') {
+          isReady = true;
+          resolverError = null;
+          continue;
+        }
+        if (!trimmed || trimmed === 'PONG') continue;
+        if (!trimmed.startsWith('{') || !trimmed.endsWith('}')) continue;
+        try {
+          const parsed = JSON.parse(trimmed);
+          const req = pendingRequests.get(parsed.id);
+          if (req) {
+            pendingRequests.delete(parsed.id);
+            if (parsed.result && !parsed.result.error) {
+              if (parsed.result.path && !parsed.result.filePath) parsed.result.filePath = parsed.result.path;
+              if (parsed.result.filePath && !parsed.result.path) parsed.result.path = parsed.result.filePath;
+              if (parsed.result.url) {
+                // Cache stream URL for 45 minutes
+                streamCache.set(req.videoId, {
+                  ...parsed.result,
+                  expiresAt: Date.now() + 45 * 60 * 1000
+                });
+              }
+              req.resolve(parsed.result);
+            } else {
+              req.reject(new Error(parsed.result?.error || 'Operación fallida'));
+            }
+          }
+        } catch (err) {
+          console.error('Error parsing resolver response:', err, trimmed);
+        }
+      }
+    });
+
+    proc.stderr.on('data', (data) => {
+      stderrTail = (stderrTail + data.toString()).slice(-500);
+    });
+
+    proc.on('exit', (code, signal) => {
+      console.log('Stream resolver daemon exited with code:', code);
+      if (streamResolverProcess === proc) streamResolverProcess = null;
+      failPendingRequests('El servicio de música se detuvo');
+      if (!isReady && signal === null) {
+        notifyResolverError(stderrTail.includes('ModuleNotFoundError')
+          ? 'Faltan yt-dlp o ytmusicapi en Python: la música online no funcionará'
+          : 'No se pudo iniciar Python: la música online no funcionará');
+      }
+    });
+  } catch (err) {
+    console.error('Failed to spawn stream resolver daemon:', err);
+  }
+}
+
+function notifyResolverError(message) {
+  resolverError = message;
+  if (mainWindow && !mainWindow.isDestroyed()) {
+    mainWindow.webContents.send('resolver-error', message);
+  }
+}
+
+// Requests waiting on a daemon that is gone would otherwise sit until their timeout
+function failPendingRequests(message) {
+  const requests = [...pendingRequests.values()];
+  pendingRequests.clear();
+  requests.forEach(req => req.reject(new Error(message)));
+}
+
+function resolveWithDaemon(videoId) {
+  return new Promise((resolve, reject) => {
+    if (!streamResolverProcess) {
+      startResolverDaemon();
+    }
+    const currentId = ++requestId;
+    const timeout = setTimeout(() => {
+      if (pendingRequests.has(currentId)) {
+        pendingRequests.delete(currentId);
+        resolveWithOneShot(videoId).then(resolve).catch(reject);
+      }
+    }, 9000);
+
+    // A daemon reply with an error is final (retrying one-shot would repeat the same
+    // failing work); the one-shot fallback is only for a timeout or a dead daemon
+    pendingRequests.set(currentId, {
+      videoId,
+      resolve: (data) => {
+        clearTimeout(timeout);
+        resolve(data);
+      },
+      reject: (err) => {
+        clearTimeout(timeout);
+        reject(err);
+      }
+    });
+
+    try {
+      streamResolverProcess.stdin.write(JSON.stringify({ id: currentId, action: 'resolve', videoId }) + '\n');
+    } catch (e) {
+      clearTimeout(timeout);
+      pendingRequests.delete(currentId);
+      resolveWithOneShot(videoId).then(resolve).catch(reject);
+    }
+  });
+}
+
+function resolveWithOneShot(videoId) {
+  return new Promise((resolve, reject) => {
+    const scriptPath = path.join(__dirname, 'stream_resolver.py');
+    execFile('python', [scriptPath, videoId], { windowsHide: true }, (err, stdout) => {
+      if (err) return reject(err);
+      try {
+        const jsonLines = stdout.split('\n').map(l => l.trim()).filter(l => l.startsWith('{') && l.endsWith('}'));
+        if (jsonLines.length === 0) {
+          return reject(new Error('No se recibió respuesta válida del extractor'));
+        }
+        const data = JSON.parse(jsonLines[jsonLines.length - 1]);
+        if (data && data.url) {
+          streamCache.set(videoId, {
+            ...data,
+            expiresAt: Date.now() + 45 * 60 * 1000
+          });
+          resolve(data);
+        } else {
+          reject(new Error(data?.error || 'Failed to extract stream'));
+        }
+      } catch (parseErr) {
+        reject(parseErr);
+      }
+    });
+  });
+}
+
+// Offline Track Downloader
+function downloadTrack(song) {
+  return new Promise((resolve, reject) => {
+    const videoId = song.videoId || song.id;
+    if (!videoId) return reject(new Error('ID de video inválido'));
+
+    ensureStorage();
+
+    if (!streamResolverProcess) {
+      startResolverDaemon();
+    }
+
+    const currentId = ++requestId;
+    const timeout = setTimeout(() => {
+      if (pendingRequests.has(currentId)) {
+        pendingRequests.delete(currentId);
+        downloadWithOneShot(videoId).then(resolve).catch(reject);
+      }
+    }, 45000);
+
+    pendingRequests.set(currentId, {
+      videoId,
+      resolve: (data) => {
+        clearTimeout(timeout);
+        resolve(data);
+      },
+      reject: (err) => {
+        clearTimeout(timeout);
+        reject(err);
+      }
+    });
+
+    try {
+      streamResolverProcess.stdin.write(JSON.stringify({
+        id: currentId,
+        action: 'download',
+        videoId: videoId,
+        outputDir: downloadsPath
+      }) + '\n');
+    } catch (e) {
+      clearTimeout(timeout);
+      pendingRequests.delete(currentId);
+      downloadWithOneShot(videoId).then(resolve).catch(reject);
+    }
+  });
+}
+
+function downloadWithOneShot(videoId) {
+  return new Promise((resolve, reject) => {
+    const scriptPath = path.join(__dirname, 'stream_resolver.py');
+    execFile('python', [scriptPath, '--download', videoId, downloadsPath], { windowsHide: true }, (err, stdout) => {
+      if (err) return reject(err);
+      try {
+        const jsonLines = stdout.split('\n').map(l => l.trim()).filter(l => l.startsWith('{') && l.endsWith('}'));
+        if (jsonLines.length === 0) {
+          return reject(new Error('No se recibió respuesta válida del descargador'));
+        }
+        const data = JSON.parse(jsonLines[jsonLines.length - 1]);
+        const finalPath = data ? (data.path || data.filePath) : null;
+        if (data && finalPath) {
+          data.path = finalPath;
+          data.filePath = finalPath;
+          resolve(data);
+        } else {
+          reject(new Error(data?.error || 'Error al descargar archivo'));
+        }
+      } catch (parseErr) {
+        reject(parseErr);
+      }
+    });
+  });
+}
+
+// Recursive audio scanner for local directories
+const AUDIO_EXTENSIONS = new Set(['.mp3', '.flac', '.wav', '.m4a', '.ogg', '.aac', '.opus', '.wma']);
+
+async function scanDirectory(dirPath, fileList = []) {
+  try {
+    const entries = await fs.promises.readdir(dirPath, { withFileTypes: true });
+    for (const entry of entries) {
+      const fullPath = path.join(dirPath, entry.name);
+      if (entry.isDirectory()) {
+        if (!entry.name.startsWith('.') && !entry.name.startsWith('$') && entry.name !== 'node_modules') {
+          await scanDirectory(fullPath, fileList);
+        }
+      } else if (entry.isFile()) {
+        const ext = path.extname(entry.name).toLowerCase();
+        if (AUDIO_EXTENSIONS.has(ext)) {
+          fileList.push(fullPath);
+        }
+      }
+    }
+  } catch (err) {
+    console.warn('Could not read directory:', dirPath, err.message);
+  }
+  return fileList;
+}
+
+async function extractAudioMetadata(filePath) {
+  const stats = await fs.promises.stat(filePath);
+  const baseName = path.basename(filePath, path.extname(filePath));
+  let meta = {
+    id: 'local_' + Buffer.from(filePath).toString('base64').replace(/[^a-zA-Z0-9]/g, '').slice(-16),
+    isLocal: true,
+    path: filePath,
+    title: baseName,
+    artist: 'Artista Desconocido',
+    album: 'Álbum Desconocido',
+    duration: 0,
+    year: '',
+    format: path.extname(filePath).toUpperCase().replace('.', ''),
+    fileSize: stats.size,
+    cover: null
+  };
+
+  try {
+    const data = await mm.parseFile(filePath, { skipCovers: false, duration: true });
+    if (data.common.title) meta.title = data.common.title;
+    if (data.common.artist) meta.artist = data.common.artist;
+    if (data.common.album) meta.album = data.common.album;
+    if (data.common.year) meta.year = String(data.common.year);
+    if (data.format.duration) meta.duration = Math.round(data.format.duration);
+
+    if (data.common.picture && data.common.picture.length > 0) {
+      const pic = data.common.picture[0];
+      // The MIME type comes from the file's tags: only accept a plain image type
+      if (/^image\/[a-z0-9.+-]+$/i.test(pic.format || '')) {
+        const base64 = pic.data.toString('base64');
+        meta.cover = `data:${pic.format};base64,${base64}`;
+      }
+    }
+  } catch (err) {
+    // Keep fallback
+  }
+
+  return meta;
+}
+
+function createWindow() {
+  mainWindow = new BrowserWindow({
+    width: 1240,
+    height: 820,
+    minWidth: 980,
+    minHeight: 650,
+    frame: false,
+    backgroundColor: '#0a0a0d',
+    titleBarStyle: 'hidden',
+    show: false,
+    webPreferences: {
+      preload: path.join(__dirname, 'preload.js'),
+      contextIsolation: true,
+      nodeIntegration: false,
+      sandbox: true
+    }
+  });
+
+  // The window only ever shows the app: no navigation (e.g. a file or link dropped
+  // onto it, which would keep the app API) and no new windows
+  mainWindow.webContents.on('will-navigate', (event) => event.preventDefault());
+  mainWindow.webContents.on('will-redirect', (event) => event.preventDefault());
+  mainWindow.webContents.setWindowOpenHandler(() => ({ action: 'deny' }));
+  mainWindow.webContents.on('will-attach-webview', (event) => event.preventDefault());
+
+  mainWindow.loadFile(path.join(__dirname, 'src', 'index.html'));
+
+  mainWindow.once('ready-to-show', () => {
+    mainWindow.show();
+  });
+
+  mainWindow.on('maximize', () => {
+    mainWindow.webContents.send('window-state-changed', true);
+  });
+
+  mainWindow.on('unmaximize', () => {
+    mainWindow.webContents.send('window-state-changed', false);
+  });
+
+  mainWindow.on('closed', () => {
+    mainWindow = null;
+    if (streamResolverProcess) {
+      try {
+        streamResolverProcess.kill();
+      } catch (e) {}
+    }
+  });
+}
+
+// App lifecycle
+app.whenReady().then(() => {
+  if (!gotSingleInstanceLock) return;
+  // The window is frameless and has its own controls; without the default menu the
+  // DevTools and reload shortcuts are gone too
+  Menu.setApplicationMenu(null);
+  ensureStorage();
+  cleanPartialDownloads();
+  registerMediaProtocol();
+  startResolverDaemon();
+  createWindow();
+  createTray();
+
+  app.on('activate', () => {
+    if (BrowserWindow.getAllWindows().length === 0) createWindow();
+  });
+});
+
+app.on('before-quit', () => {
+  // Otherwise Windows may keep showing the tray icon until the mouse passes over it
+  if (tray) tray.destroy();
+  tray = null;
+});
+
+app.on('window-all-closed', () => {
+  if (streamResolverProcess) {
+    try {
+      streamResolverProcess.kill();
+    } catch (e) {}
+  }
+  if (process.platform !== 'darwin') {
+    app.quit();
+  }
+});
+
+handleIpc('get-resolver-error', () => resolverError);
+
+// ── System tray and mini player ─────────────────────────────────
+let tray = null;
+let trayState = { title: '', artist: '', isPlaying: false };
+let miniMode = false;
+let normalBounds = null;
+let wasMaximized = false;
+
+function sendPlayerCommand(command) {
+  if (mainWindow && !mainWindow.isDestroyed()) mainWindow.webContents.send('player-command', command);
+}
+
+function showMainWindow() {
+  if (!mainWindow) return;
+  if (mainWindow.isMinimized()) mainWindow.restore();
+  mainWindow.show();
+  mainWindow.focus();
+}
+
+// "&" marks a keyboard shortcut in Windows menus; double it to show it literally
+const menuText = (text) => String(text || '').replace(/&/g, '&&');
+
+function updateTray() {
+  if (!tray) return;
+  const { title, artist, isPlaying } = trayState;
+  const nowPlaying = title ? `${title}${artist ? ' — ' + artist : ''}` : 'Aura Music';
+  tray.setToolTip(nowPlaying.slice(0, 120)); // Windows limits tooltips to 127 characters
+  tray.setContextMenu(Menu.buildFromTemplate([
+    { label: menuText(nowPlaying.slice(0, 60)), enabled: false },
+    { type: 'separator' },
+    { label: isPlaying ? 'Pausar' : 'Reproducir', click: () => sendPlayerCommand('toggle') },
+    { label: 'Siguiente', click: () => sendPlayerCommand('next') },
+    { label: 'Anterior', click: () => sendPlayerCommand('prev') },
+    { type: 'separator' },
+    { label: 'Mostrar Aura Music', click: showMainWindow },
+    { label: 'Mini reproductor', type: 'checkbox', checked: miniMode, click: () => sendPlayerCommand('mini') },
+    { type: 'separator' },
+    { label: 'Salir', click: () => app.quit() }
+  ]));
+}
+
+function createTray() {
+  const icon = nativeImage.createFromPath(path.join(__dirname, 'src', 'assets', 'default-cover.png')).resize({ width: 16, height: 16 });
+  tray = new Tray(icon);
+  tray.on('click', showMainWindow);
+  updateTray();
+}
+
+ipcMain.on('player-state', (event, state) => {
+  if (!isTrustedSender(event)) return;
+  trayState = {
+    title: String(state?.title || '').slice(0, 200),
+    artist: String(state?.artist || '').slice(0, 200),
+    isPlaying: !!state?.isPlaying
+  };
+  updateTray();
+});
+
+// Mini player: a small always-on-top window showing only the player bar
+handleIpc('set-mini-mode', (event, enabled) => {
+  if (!mainWindow) return false;
+  if (enabled && !miniMode) {
+    wasMaximized = mainWindow.isMaximized();
+    if (wasMaximized) mainWindow.unmaximize();
+    normalBounds = mainWindow.getBounds();
+    mainWindow.setMinimumSize(380, 120);
+    mainWindow.setSize(480, 128);
+    mainWindow.setAlwaysOnTop(true, 'floating');
+    mainWindow.setResizable(false);
+  } else if (!enabled && miniMode) {
+    mainWindow.setResizable(true);
+    mainWindow.setAlwaysOnTop(false);
+    mainWindow.setMinimumSize(980, 650);
+    if (normalBounds) mainWindow.setBounds(normalBounds);
+    if (wasMaximized) mainWindow.maximize();
+  }
+  miniMode = !!enabled;
+  updateTray();
+  return miniMode;
+});
+
+handleIpc('toggle-fullscreen', (event, enabled) => {
+  if (!mainWindow) return false;
+  mainWindow.setFullScreen(typeof enabled === 'boolean' ? enabled : !mainWindow.isFullScreen());
+  return mainWindow.isFullScreen();
+});
+
+// ── yt-dlp updates ──────────────────────────────────────────────
+// YouTube changes often and old yt-dlp versions stop finding the audio, so the
+// app can update it with pip (into the same place it is installed).
+function runPython(args, timeoutMs) {
+  return new Promise((resolve) => {
+    execFile('python', args, { windowsHide: true, timeout: timeoutMs, maxBuffer: 8 * 1024 * 1024 }, (err, stdout, stderr) => {
+      resolve({ err, stdout: String(stdout || ''), stderr: String(stderr || '') });
+    });
+  });
+}
+
+async function ytDlpVersion() {
+  const r = await runPython(['-c', 'import yt_dlp; print(yt_dlp.version.__version__)'], 30000);
+  return r.err ? null : r.stdout.trim();
+}
+
+handleIpc('get-ytdlp-version', () => ytDlpVersion());
+
+handleIpc('update-ytdlp', async () => {
+  const before = await ytDlpVersion();
+  const where = await runPython(['-c', 'import os, site, yt_dlp; print(os.path.dirname(yt_dlp.__file__).lower().startswith(site.getusersitepackages().lower()))'], 30000);
+  const userSite = where.err || where.stdout.trim() === 'True';
+  const r = await runPython(['-m', 'pip', 'install', '--upgrade', '--disable-pip-version-check', ...(userSite ? ['--user'] : []), 'yt-dlp'], 180000);
+  if (r.err) {
+    const detail = r.stderr.trim().split(/\r?\n/).filter(Boolean).pop() || r.err.message;
+    throw new Error(`pip no pudo actualizar yt-dlp: ${detail}`);
+  }
+  // The resolver keeps the old version loaded: restart it (it starts again on the next request)
+  if (streamResolverProcess) {
+    try { streamResolverProcess.kill(); } catch (e) {}
+  }
+  streamCache.clear();
+  const after = await ytDlpVersion();
+  return { before, after, updated: !!after && before !== after };
+});
+
+// ── Library export / import ─────────────────────────────────────
+handleIpc('export-library', async (event, library) => {
+  const date = new Date().toISOString().slice(0, 10);
+  const result = await dialog.showSaveDialog(mainWindow, {
+    title: 'Exportar biblioteca',
+    defaultPath: path.join(app.getPath('documents'), `aura-music-biblioteca-${date}.json`),
+    filters: [{ name: 'Biblioteca de Aura Music', extensions: ['json'] }]
+  });
+  if (result.canceled || !result.filePath) return null;
+  const file = { app: 'aura-music', version: 1, exportedAt: new Date().toISOString(), library };
+  await fs.promises.writeFile(result.filePath, JSON.stringify(file, null, 2), 'utf8');
+  return result.filePath;
+});
+
+// Reads a library file; the renderer validates and merges its contents
+handleIpc('import-library', async () => {
+  const result = await dialog.showOpenDialog(mainWindow, {
+    title: 'Importar biblioteca',
+    properties: ['openFile'],
+    filters: [{ name: 'Biblioteca de Aura Music', extensions: ['json'] }]
+  });
+  if (result.canceled || !result.filePaths[0]) return null;
+  const stats = await fs.promises.stat(result.filePaths[0]);
+  if (stats.size > 50 * 1024 * 1024) throw new Error('El archivo es demasiado grande');
+  let parsed;
+  try {
+    parsed = JSON.parse((await fs.promises.readFile(result.filePaths[0], 'utf8')).replace(/^﻿/, ''));
+  } catch (e) {
+    throw new Error('El archivo está dañado o no es una biblioteca de Aura Music');
+  }
+  const library = parsed && typeof parsed === 'object' && parsed.library ? parsed.library : parsed;
+  if (!library || typeof library !== 'object' || Array.isArray(library)) throw new Error('No es una biblioteca de Aura Music');
+  return library;
+});
+
+// ── Import playlists from other services and from files ─────────
+// Public pages and APIs that need no account. Only these hosts are fetched, so a
+// pasted link can't make the app request arbitrary (e.g. local network) addresses.
+const BROWSER_HEADERS = {
+  'User-Agent': 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/130.0 Safari/537.36',
+  'Accept-Language': 'es-ES,es;q=0.9,en;q=0.8'
+};
+const IMPORT_HOSTS = /^(open\.spotify\.com|music\.apple\.com|(www\.)?deezer\.com)$/i;
+const MAX_IMPORT_TRACKS = 2000;
+
+async function fetchImportPage(url) {
+  const res = await net.fetch(url, { headers: BROWSER_HEADERS });
+  // Services redirect between their own pages (e.g. Apple Music adds the country)
+  const finalHost = new URL(res.url || url).hostname;
+  if (!IMPORT_HOSTS.test(finalHost)) throw new Error('El enlace llevó a otra página');
+  if (!res.ok) throw new Error(`El servicio respondió con el código ${res.status}`);
+  return res.text();
+}
+
+// Spotify: the embed page carries the track list (up to 100 songs)
+async function readSpotify(url) {
+  const m = url.pathname.match(/\/(playlist|album)\/([A-Za-z0-9]{22})/);
+  if (!m) throw new Error('El enlace de Spotify debe ser de una playlist o un álbum');
+  const html = await fetchImportPage(`https://open.spotify.com/embed/${m[1]}/${m[2]}`);
+  const json = html.match(/<script id="__NEXT_DATA__" type="application\/json">([\s\S]*?)<\/script>/);
+  const entity = json && JSON.parse(json[1])?.props?.pageProps?.state?.data?.entity;
+  if (!entity || !Array.isArray(entity.trackList)) throw new Error('Spotify no devolvió la lista (¿es privada?)');
+  return {
+    service: 'Spotify',
+    title: entity.name || entity.title || 'Playlist de Spotify',
+    tracks: entity.trackList.map(t => ({ title: t.title, artist: t.subtitle, duration: Math.round((t.duration || 0) / 1000) }))
+  };
+}
+
+// Apple Music: the public page embeds its data as JSON
+async function readAppleMusic(url) {
+  if (!/\/(playlist|album)\//.test(url.pathname)) throw new Error('El enlace de Apple Music debe ser de una playlist o un álbum');
+  const html = await fetchImportPage(url.href);
+  const data = html.match(/<script[^>]*id="serialized-server-data"[^>]*>([\s\S]*?)<\/script>/);
+  if (!data) throw new Error('Apple Music no devolvió la lista');
+  const tracks = [];
+  const seen = new Set();
+  (function walk(node, depth) {
+    if (!node || typeof node !== 'object' || depth > 14 || tracks.length >= MAX_IMPORT_TRACKS) return;
+    if (typeof node.title === 'string' && typeof node.artistName === 'string' && node.duration) {
+      const key = node.id || `${node.title}|${node.artistName}`;
+      if (!seen.has(key)) {
+        seen.add(key);
+        tracks.push({ title: node.title, artist: node.artistName, duration: Math.round(Number(node.duration) / 1000) || 0 });
+      }
+      return;
+    }
+    for (const value of Object.values(node)) walk(value, depth + 1);
+  })(JSON.parse(data[1]), 0);
+  const ld = html.match(/<script[^>]*type="application\/ld\+json"[^>]*>([\s\S]*?)<\/script>/);
+  let title = 'Playlist de Apple Music';
+  try { title = JSON.parse(ld[1]).name || title; } catch (e) {}
+  return { service: 'Apple Music', title, tracks };
+}
+
+// Deezer: public API, paged
+async function readDeezer(url) {
+  const m = url.pathname.match(/\/(playlist|album)\/(\d+)/);
+  if (!m) throw new Error('El enlace de Deezer debe ser de una playlist o un álbum');
+  const res = await net.fetch(`https://api.deezer.com/${m[1]}/${m[2]}`, { headers: BROWSER_HEADERS });
+  const info = await res.json();
+  if (info.error) throw new Error('Deezer no encontró esa lista (¿es privada?)');
+  const tracks = [];
+  let page = info.tracks;
+  for (let i = 0; page && i < 10 && tracks.length < MAX_IMPORT_TRACKS; i++) {
+    (page.data || []).forEach(t => tracks.push({ title: t.title, artist: t.artist?.name || '', album: t.album?.title || '', duration: t.duration || 0 }));
+    const next = page.next && new URL(page.next);
+    if (!next || next.hostname !== 'api.deezer.com') break;
+    page = await (await net.fetch(next.href, { headers: BROWSER_HEADERS })).json();
+  }
+  return { service: 'Deezer', title: info.title || 'Playlist de Deezer', tracks };
+}
+
+handleIpc('read-external-playlist', async (event, link) => {
+  let url;
+  try {
+    url = new URL(String(link || '').trim());
+  } catch (e) {
+    throw new Error('Ese enlace no es válido');
+  }
+  if (url.protocol !== 'https:' || !IMPORT_HOSTS.test(url.hostname)) {
+    throw new Error('Solo se aceptan enlaces de Spotify, Apple Music, Deezer o YouTube Music');
+  }
+  const host = url.hostname.toLowerCase();
+  const result = host === 'open.spotify.com' ? await readSpotify(url)
+    : host === 'music.apple.com' ? await readAppleMusic(url)
+    : await readDeezer(url);
+  result.tracks = result.tracks.filter(t => t.title).slice(0, MAX_IMPORT_TRACKS);
+  if (result.tracks.length === 0) throw new Error('La lista está vacía o es privada');
+  return result;
+});
+
+// Text exported by other apps: UTF-16 (Apple Music .txt) or UTF-8, with or without BOM
+function decodeText(buf) {
+  if (buf[0] === 0xFF && buf[1] === 0xFE) return buf.slice(2).toString('utf16le');
+  if (buf[0] === 0xFE && buf[1] === 0xFF) return Buffer.from(buf.slice(2)).swap16().toString('utf16le');
+  return buf.toString('utf8').replace(/^﻿/, '');
+}
+
+const decodeXml = (s) => String(s || '')
+  .replace(/&#(\d+);/g, (m, n) => String.fromCodePoint(Number(n)))
+  .replace(/&#x([0-9a-f]+);/gi, (m, n) => String.fromCodePoint(parseInt(n, 16)))
+  .replace(/&lt;/g, '<').replace(/&gt;/g, '>').replace(/&quot;/g, '"').replace(/&apos;/g, "'").replace(/&amp;/g, '&');
+
+// "Artist - Title" (the usual way file names and M3U titles are written)
+function splitArtistTitle(text) {
+  const clean = String(text || '').trim();
+  const i = clean.indexOf(' - ');
+  return i > 0 ? { artist: clean.slice(0, i).trim(), title: clean.slice(i + 3).trim() } : { artist: '', title: clean };
+}
+
+// Duration as seconds from "245", "245000" (ms) or "4:05"
+function parseDurationField(value) {
+  const v = String(value || '').trim();
+  if (/^\d+(:\d{1,2}){1,2}$/.test(v)) return v.split(':').reduce((acc, p) => acc * 60 + Number(p), 0);
+  const n = Number(v);
+  if (!isFinite(n) || n <= 0) return 0;
+  return n > 10000 ? Math.round(n / 1000) : Math.round(n);
+}
+
+// CSV (Exportify, TuneMyMusic, Soundiiz…), tab-separated TXT (Apple Music / iTunes) or
+// plain "Artist - Title" lines
+function parseDelimited(text) {
+  const lines = text.split(/\r?\n/).filter(l => l.trim());
+  if (lines.length === 0) return { tracks: [] };
+  const first = lines[0];
+  const delimiter = first.includes('\t') ? '\t' : (first.split(';').length > first.split(',').length ? ';' : ',');
+
+  const rows = [];
+  let row = [];
+  let field = '';
+  let quoted = false;
+  const body = lines.join('\n');
+  for (let i = 0; i < body.length; i++) {
+    const c = body[i];
+    if (quoted) {
+      if (c === '"' && body[i + 1] === '"') { field += '"'; i++; }
+      else if (c === '"') quoted = false;
+      else field += c;
+    } else if (c === '"' && field === '') {
+      quoted = true;
+    } else if (c === delimiter) {
+      row.push(field); field = '';
+    } else if (c === '\n') {
+      row.push(field); rows.push(row); row = []; field = '';
+    } else {
+      field += c;
+    }
+  }
+  row.push(field);
+  rows.push(row);
+
+  const header = rows[0].map(h => h.trim().toLowerCase());
+  const col = (re) => header.findIndex(h => re.test(h));
+  const titleCol = col(/^(track name|track|title|name|song|song name|nombre|canci[oó]n|t[ií]tulo)$/);
+  const artistCol = col(/^(artist name\(s\)|artist name|artist|artists|artista|artistas|int[eé]rprete)$/);
+  const albumCol = col(/^(album name|album|[aá]lbum)$/);
+  const durationCol = col(/^(duration \(ms\)|duration|time|duraci[oó]n|length|tiempo)$/);
+
+  if (titleCol < 0) {
+    // No recognizable header: one song per line
+    return { tracks: lines.map(l => splitArtistTitle(l.replace(/^\d+[.)]\s*/, ''))).filter(t => t.title) };
+  }
+  return {
+    tracks: rows.slice(1).map(r => ({
+      title: (r[titleCol] || '').trim(),
+      artist: artistCol >= 0 ? (r[artistCol] || '').split(/;\s*/).join(', ').trim() : '',
+      album: albumCol >= 0 ? (r[albumCol] || '').trim() : '',
+      duration: durationCol >= 0 ? parseDurationField(r[durationCol]) : 0
+    })).filter(t => t.title)
+  };
+}
+
+// Local audio files referenced by M3U/XML playlists are added directly (no search)
+async function localTrackFor(filePath) {
+  try {
+    if (!MEDIA_MIME_TYPES[path.extname(filePath).toLowerCase()]) return null;
+    const stats = await fs.promises.stat(filePath);
+    return stats.isFile() ? await extractAudioMetadata(filePath) : null;
+  } catch (e) {
+    return null;
+  }
+}
+
+async function parseM3U(text, baseDir) {
+  const tracks = [];
+  let info = null;
+  for (const raw of text.split(/\r?\n/)) {
+    const line = raw.trim();
+    if (!line) continue;
+    if (line.startsWith('#EXTINF:')) {
+      const comma = line.indexOf(',');
+      info = { duration: parseDurationField(line.slice(8, comma > 0 ? comma : undefined)), ...splitArtistTitle(comma > 0 ? line.slice(comma + 1) : '') };
+      continue;
+    }
+    if (line.startsWith('#')) continue;
+    let local = null;
+    if (!/^[a-z]+:\/\//i.test(line) || line.startsWith('file:')) {
+      const filePath = line.startsWith('file:') ? decodeURIComponent(new URL(line).pathname).replace(/^\/([A-Za-z]:)/, '$1') : path.resolve(baseDir, line);
+      local = await localTrackFor(filePath);
+    }
+    const fromName = splitArtistTitle(path.basename(line).replace(/\.[^.]+$/, ''));
+    // Files without tags: the playlist's own "Artist - Title" is better than the file name
+    if (local && info) {
+      if (local.artist === 'Artista Desconocido' && info.artist) local.artist = info.artist;
+      if (local.title === path.basename(line).replace(/\.[^.]+$/, '') && info.title) local.title = info.title;
+    }
+    tracks.push({
+      title: info?.title || fromName.title,
+      artist: info?.artist || fromName.artist,
+      duration: info?.duration || 0,
+      local
+    });
+    info = null;
+    if (tracks.length >= MAX_IMPORT_TRACKS) break;
+  }
+  return { tracks };
+}
+
+// iTunes / Apple Music library or playlist export (.xml property list)
+async function parseItunesXml(text) {
+  const tracksSection = text.match(/<key>Tracks<\/key>\s*<dict>([\s\S]*?)(?:<key>Playlists<\/key>|$)/);
+  const byId = {};
+  const field = (dict, name) => {
+    const m = dict.match(new RegExp(`<key>${name}</key>\\s*<(?:string|integer)>([\\s\\S]*?)</(?:string|integer)>`));
+    return m ? decodeXml(m[1]) : '';
+  };
+  for (const m of (tracksSection ? tracksSection[1] : '').matchAll(/<key>(\d+)<\/key>\s*<dict>([\s\S]*?)<\/dict>/g)) {
+    byId[m[1]] = m[2];
+  }
+  // The exported playlist is the last one with items (a full library export lists several)
+  const playlists = [...text.matchAll(/<dict>\s*((?:(?!<dict>)[\s\S])*?)<key>Playlist Items<\/key>\s*<array>([\s\S]*?)<\/array>/g)];
+  const chosen = playlists[playlists.length - 1];
+  const ids = chosen ? [...chosen[2].matchAll(/<key>Track ID<\/key>\s*<integer>(\d+)<\/integer>/g)].map(m => m[1]) : Object.keys(byId);
+  const tracks = [];
+  for (const id of ids.slice(0, MAX_IMPORT_TRACKS)) {
+    const dict = byId[id];
+    if (!dict) continue;
+    const location = field(dict, 'Location');
+    let local = null;
+    if (location.startsWith('file:')) {
+      try { local = await localTrackFor(decodeURIComponent(new URL(location).pathname).replace(/^\/([A-Za-z]:)/, '$1')); } catch (e) {}
+    }
+    tracks.push({ title: field(dict, 'Name'), artist: field(dict, 'Artist'), album: field(dict, 'Album'), duration: parseDurationField(field(dict, 'Total Time')), local });
+  }
+  return { title: chosen ? field(chosen[1], 'Name') : '', tracks: tracks.filter(t => t.title) };
+}
+
+handleIpc('read-playlist-file', async () => {
+  const result = await dialog.showOpenDialog(mainWindow, {
+    title: 'Importar playlist desde un archivo',
+    properties: ['openFile'],
+    filters: [{ name: 'Playlists (CSV, M3U, TXT, XML)', extensions: ['csv', 'm3u', 'm3u8', 'txt', 'xml'] }]
+  });
+  if (result.canceled || !result.filePaths[0]) return null;
+  const file = result.filePaths[0];
+  const stats = await fs.promises.stat(file);
+  if (stats.size > 20 * 1024 * 1024) throw new Error('El archivo es demasiado grande (máximo 20 MB)');
+  const text = decodeText(await fs.promises.readFile(file));
+  const ext = path.extname(file).toLowerCase();
+  const parsed = ext === '.m3u' || ext === '.m3u8' ? await parseM3U(text, path.dirname(file))
+    : ext === '.xml' ? await parseItunesXml(text)
+    : parseDelimited(text);
+  const tracks = parsed.tracks.slice(0, MAX_IMPORT_TRACKS);
+  if (tracks.length === 0) throw new Error('No se encontraron canciones en el archivo');
+  return { service: 'archivo', title: parsed.title || path.basename(file, ext), tracks };
+});
+
+// ── Playlist covers ─────────────────────────────────────────────
+const coversPath = path.join(userDataPath, 'covers');
+const isPlaylistId = (id) => /^pl_[\w-]{1,60}$/.test(String(id));
+
+async function removePlaylistCoverFiles(playlistId) {
+  if (!fs.existsSync(coversPath)) return;
+  for (const file of await fs.promises.readdir(coversPath)) {
+    if (file.startsWith(`${playlistId}.`)) await fs.promises.unlink(path.join(coversPath, file)).catch(() => {});
+  }
+}
+
+// Copies the chosen image into the app's data folder and returns a URL for it
+handleIpc('pick-playlist-cover', async (event, playlistId) => {
+  if (!isPlaylistId(playlistId)) throw new Error('Playlist no válida');
+  const result = await dialog.showOpenDialog(mainWindow, {
+    title: 'Elige una portada para la playlist',
+    properties: ['openFile'],
+    filters: [{ name: 'Imágenes', extensions: ['jpg', 'jpeg', 'png', 'webp', 'gif'] }]
+  });
+  if (result.canceled || !result.filePaths[0]) return null;
+
+  const source = result.filePaths[0];
+  const stats = await fs.promises.stat(source);
+  if (stats.size > 10 * 1024 * 1024) throw new Error('La imagen es demasiado grande (máximo 10 MB)');
+
+  await fs.promises.mkdir(coversPath, { recursive: true });
+  await removePlaylistCoverFiles(playlistId);
+  const dest = path.join(coversPath, `${playlistId}${path.extname(source).toLowerCase()}`);
+  await fs.promises.copyFile(source, dest);
+  return `${pathToFileURL(dest).href}?v=${Date.now()}`;
+});
+
+handleIpc('remove-playlist-cover', async (event, playlistId) => {
+  if (!isPlaylistId(playlistId)) return false;
+  await removePlaylistCoverFiles(playlistId);
+  return true;
+});
+
+// IPC Window Controls
+handleIpc('window-minimize', () => {
+  if (mainWindow) mainWindow.minimize();
+});
+
+handleIpc('window-maximize', () => {
+  if (mainWindow) {
+    if (mainWindow.isMaximized()) mainWindow.unmaximize();
+    else mainWindow.maximize();
+    return mainWindow.isMaximized();
+  }
+  return false;
+});
+
+handleIpc('window-close', () => {
+  if (mainWindow) mainWindow.close();
+});
+
+handleIpc('window-is-maximized', () => {
+  return mainWindow ? mainWindow.isMaximized() : false;
+});
+
+function searchMusicWithDaemon(query, filter = 'songs') {
+  return new Promise((resolve, reject) => {
+    if (!streamResolverProcess) startResolverDaemon();
+    const currentId = ++requestId;
+    const timeout = setTimeout(() => {
+      if (pendingRequests.has(currentId)) {
+        pendingRequests.delete(currentId);
+        searchMusicWithOneShot(query, filter).then(resolve).catch(reject);
+      }
+    }, 12000);
+
+    pendingRequests.set(currentId, {
+      resolve: (data) => {
+        clearTimeout(timeout);
+        resolve(data);
+      },
+      reject: (err) => {
+        clearTimeout(timeout);
+        reject(err);
+      }
+    });
+
+    try {
+      streamResolverProcess.stdin.write(JSON.stringify({
+        id: currentId,
+        action: 'search_music',
+        query,
+        filter
+      }) + '\n');
+    } catch (e) {
+      clearTimeout(timeout);
+      pendingRequests.delete(currentId);
+      searchMusicWithOneShot(query, filter).then(resolve).catch(reject);
+    }
+  });
+}
+
+function searchMusicWithOneShot(query, filter = 'songs') {
+  return new Promise((resolve, reject) => {
+    const scriptPath = path.join(__dirname, 'stream_resolver.py');
+    execFile('python', [scriptPath, '--search', query, filter], { windowsHide: true }, (err, stdout) => {
+      if (err) return reject(err);
+      try {
+        const jsonLines = stdout.split('\n').map(l => l.trim()).filter(l => l.startsWith('{') && l.endsWith('}'));
+        if (jsonLines.length === 0) return reject(new Error('No response from search'));
+        const data = JSON.parse(jsonLines[jsonLines.length - 1]);
+        resolve(data);
+      } catch (e) {
+        reject(e);
+      }
+    });
+  });
+}
+
+function getAlbumWithDaemon(browseId) {
+  return new Promise((resolve, reject) => {
+    if (!streamResolverProcess) startResolverDaemon();
+    const currentId = ++requestId;
+    const timeout = setTimeout(() => {
+      if (pendingRequests.has(currentId)) {
+        pendingRequests.delete(currentId);
+        getAlbumWithOneShot(browseId).then(resolve).catch(reject);
+      }
+    }, 12000);
+
+    pendingRequests.set(currentId, {
+      resolve: (data) => {
+        clearTimeout(timeout);
+        resolve(data);
+      },
+      reject: (err) => {
+        clearTimeout(timeout);
+        reject(err);
+      }
+    });
+
+    try {
+      streamResolverProcess.stdin.write(JSON.stringify({
+        id: currentId,
+        action: 'get_album',
+        browseId
+      }) + '\n');
+    } catch (e) {
+      clearTimeout(timeout);
+      pendingRequests.delete(currentId);
+      getAlbumWithOneShot(browseId).then(resolve).catch(reject);
+    }
+  });
+}
+
+function getAlbumWithOneShot(browseId) {
+  return new Promise((resolve, reject) => {
+    const scriptPath = path.join(__dirname, 'stream_resolver.py');
+    execFile('python', [scriptPath, '--album', browseId], { windowsHide: true }, (err, stdout) => {
+      if (err) return reject(err);
+      try {
+        const jsonLines = stdout.split('\n').map(l => l.trim()).filter(l => l.startsWith('{') && l.endsWith('}'));
+        if (jsonLines.length === 0) return reject(new Error('No response from album'));
+        const data = JSON.parse(jsonLines[jsonLines.length - 1]);
+        resolve(data);
+      } catch (e) {
+        reject(e);
+      }
+    });
+  });
+}
+
+// Any browsing action of the daemon (artist pages, radio, home, moods, playlists).
+// Falls back to a one-shot run only when the daemon does not answer in time.
+function daemonCall(action, params = {}, timeoutMs = 20000) {
+  return new Promise((resolve, reject) => {
+    if (!streamResolverProcess) startResolverDaemon();
+    const currentId = ++requestId;
+    const payload = { ...params, id: currentId, action };
+    const fallback = () => oneShotCall(payload).then(resolve, reject);
+    const timeout = setTimeout(() => {
+      if (pendingRequests.has(currentId)) {
+        pendingRequests.delete(currentId);
+        fallback();
+      }
+    }, timeoutMs);
+
+    pendingRequests.set(currentId, {
+      resolve: (data) => {
+        clearTimeout(timeout);
+        resolve(data);
+      },
+      reject: (err) => {
+        clearTimeout(timeout);
+        reject(err);
+      }
+    });
+
+    try {
+      streamResolverProcess.stdin.write(JSON.stringify(payload) + '\n');
+    } catch (e) {
+      clearTimeout(timeout);
+      pendingRequests.delete(currentId);
+      fallback();
+    }
+  });
+}
+
+function oneShotCall(payload) {
+  return new Promise((resolve, reject) => {
+    const scriptPath = path.join(__dirname, 'stream_resolver.py');
+    execFile('python', [scriptPath, '--request', JSON.stringify(payload)], { windowsHide: true, maxBuffer: 32 * 1024 * 1024 }, (err, stdout) => {
+      if (err) return reject(err);
+      try {
+        const jsonLines = stdout.split('\n').map(l => l.trim()).filter(l => l.startsWith('{') && l.endsWith('}'));
+        if (jsonLines.length === 0) return reject(new Error('No se recibió respuesta del servicio de música'));
+        const data = JSON.parse(jsonLines[jsonLines.length - 1]);
+        if (!data || data.error) return reject(new Error(data?.error || 'Operación fallida'));
+        resolve(data);
+      } catch (e) {
+        reject(e);
+      }
+    });
+  });
+}
+
+const BROWSE_ACTIONS = new Set(['artist', 'radio', 'home', 'moods', 'mood_playlists', 'playlist', 'suggestions']);
+
+handleIpc('music-api', async (event, action, params) => {
+  if (!BROWSE_ACTIONS.has(action)) throw new Error(`Acción no permitida: ${action}`);
+  if (action === 'radio' && !isVideoId(params && params.videoId)) throw new Error('Identificador de canción no válido');
+  return daemonCall(action, params || {});
+});
+
+// IPC Search Official Music, Albums & Artists
+handleIpc('search-music', async (event, { query, filter }) => {
+  if (!query || !query.trim()) return { [filter || 'songs']: [] };
+  try {
+    const res = await searchMusicWithDaemon(query.trim(), filter || 'songs');
+    return res;
+  } catch (e) {
+    // The yt-search fallback only finds songs
+    if (!filter || filter === 'songs') {
+      try {
+        const results = await yts(query.trim() + ' official audio');
+        const songs = (results.videos || []).slice(0, 30).map(v => ({
+          id: v.videoId,
+          videoId: v.videoId,
+          title: v.title,
+          artist: v.author?.name || 'Artista',
+          duration: v.seconds,
+          durationStr: v.timestamp,
+          thumbnail: v.thumbnail || `https://i.ytimg.com/vi/${v.videoId}/hqdefault.jpg`,
+          isOnline: true,
+          isStudio: true
+        }));
+        return { songs };
+      } catch (err) {
+        return { songs: [], error: err.message };
+      }
+    }
+    return { [filter]: [], error: e.message };
+  }
+});
+
+handleIpc('get-album', async (event, browseId) => {
+  return await getAlbumWithDaemon(browseId);
+});
+
+// IPC Online Search fallback
+handleIpc('search-online', async (event, query) => {
+  return await searchMusicWithDaemon(query.trim(), 'songs');
+});
+
+// IPC Stream URL Resolution
+handleIpc('resolve-stream', async (event, videoId) => {
+  if (!isVideoId(videoId)) throw new Error('Identificador de canción no válido');
+
+  const cached = streamCache.get(videoId);
+  if (cached && cached.expiresAt > Date.now()) {
+    return cached;
+  }
+
+  return await resolveWithDaemon(videoId);
+});
+
+// IPC Pre-cache upcoming song in queue
+handleIpc('prefetch-stream', async (event, videoId) => {
+  if (!isVideoId(videoId)) return;
+  const cached = streamCache.get(videoId);
+  if (cached && cached.expiresAt > Date.now()) return;
+  try {
+    resolveWithDaemon(videoId).catch(() => {});
+  } catch (e) {}
+});
+
+// IPC Offline Downloads
+handleIpc('download-song', async (event, song) => {
+  if (!isVideoId(song && (song.videoId || song.id))) throw new Error('Identificador de canción no válido');
+  return await downloadTrack(song);
+});
+
+handleIpc('open-downloads-folder', async () => {
+  ensureStorage();
+  await shell.openPath(downloadsPath);
+  return downloadsPath;
+});
+
+handleIpc('delete-downloaded-song', async (event, filePath) => {
+  try {
+    // Only allow deleting files inside the downloads folder
+    if (typeof filePath !== 'string' || !filePath) return false;
+    const resolved = path.resolve(filePath);
+    const rel = path.relative(downloadsPath, resolved);
+    if (!rel || rel.startsWith('..') || path.isAbsolute(rel)) {
+      console.warn('Refused to delete file outside downloads folder:', resolved);
+      return false;
+    }
+    if (!fs.existsSync(resolved)) return true; // Already gone
+    if (fs.statSync(resolved).isFile()) {
+      await fs.promises.unlink(resolved);
+      return true;
+    }
+  } catch (err) {
+    console.error('Error deleting downloaded file:', err);
+  }
+  return false;
+});
+
+// IPC Local Folder Dialog
+handleIpc('select-folder-dialog', async () => {
+  if (!mainWindow) return null;
+  const result = await dialog.showOpenDialog(mainWindow, {
+    properties: ['openDirectory'],
+    title: 'Selecciona una carpeta con música'
+  });
+  if (result.canceled || !result.filePaths || result.filePaths.length === 0) {
+    return null;
+  }
+  return result.filePaths[0];
+});
+
+// IPC Scan Local Folder
+handleIpc('scan-folder', async (event, folderPath) => {
+  if (!folderPath) return [];
+  const filePaths = await scanDirectory(folderPath);
+  const songs = [];
+  
+  for (const f of filePaths) {
+    try {
+      const meta = await extractAudioMetadata(f);
+      songs.push(meta);
+    } catch (err) {
+      console.warn('Failed parsing file:', f, err);
+    }
+  }
+
+  return songs;
+});
+
+// IPC Persistent Storage (Playlists, Favorites, Downloads, History, Settings)
+handleIpc('load-user-data', async () => {
+  let result = {
+    favorites: [],
+    downloads: [],
+    playlists: [
+      { id: 'pl_default_1', name: 'Mis Favoritas', description: 'Tus canciones preferidas', songs: [] }
+    ],
+    history: [],
+    scannedFolders: [],
+    settings: {
+      volume: 0.85,
+      equalizerPreset: 'Plano',
+      equalizerGains: [0, 0, 0, 0, 0, 0, 0, 0, 0, 0],
+      theme: 'dark'
+    }
+  };
+
+  try {
+    const saved = await readLibraryFile();
+    if (saved) {
+      result = { ...result, ...saved };
+      if (!result.downloads) result.downloads = [];
+      // Forget downloads whose file was removed outside the app
+      result.downloads = result.downloads.filter(d => !d.path || fs.existsSync(d.path));
+    }
+
+    // Auto-detect any downloaded audio files on disk (skips .part and other non-audio files)
+    if (fs.existsSync(downloadsPath)) {
+      const dlFiles = await fs.promises.readdir(downloadsPath);
+      for (const file of dlFiles) {
+        if (!MEDIA_MIME_TYPES[path.extname(file).toLowerCase()]) continue;
+        const fullPath = path.join(downloadsPath, file);
+        const alreadyTracked = result.downloads.some(d => d.path === fullPath || d.filePath === fullPath);
+        if (!alreadyTracked && fs.statSync(fullPath).isFile()) {
+          try {
+            const meta = await extractAudioMetadata(fullPath);
+            result.downloads.push({
+              ...meta,
+              isDownloaded: true,
+              path: fullPath,
+              filePath: fullPath
+            });
+          } catch (e) {}
+        }
+      }
+    }
+
+    return result;
+  } catch (err) {
+    console.error('Error loading library data:', err);
+    return result;
+  }
+});
+
+// Reads the library, falling back to the previous version if the file is unreadable.
+// An unreadable library is kept aside so the next save does not silently replace it.
+async function readLibraryFile() {
+  for (const file of [libraryDataFile, libraryBackupFile]) {
+    if (!fs.existsSync(file)) continue;
+    try {
+      // Tolerate a UTF-8 byte order mark (added by some editors)
+      return JSON.parse((await fs.promises.readFile(file, 'utf8')).replace(/^﻿/, ''));
+    } catch (err) {
+      console.error('Unreadable library file:', file, err.message);
+    }
+  }
+  if (fs.existsSync(libraryDataFile)) {
+    await fs.promises.copyFile(libraryDataFile, `${libraryDataFile}.corrupt-${Date.now()}`);
+  }
+  return null;
+}
+
+// Write to a temp file and rename over the library, keeping the previous version as .bak
+async function writeLibraryFile(json) {
+  const tmpFile = libraryDataFile + '.tmp';
+  await fs.promises.writeFile(tmpFile, json, 'utf8');
+  if (fs.existsSync(libraryDataFile)) {
+    await fs.promises.copyFile(libraryDataFile, libraryBackupFile);
+  }
+  await fs.promises.rename(tmpFile, libraryDataFile);
+}
+
+// Saves are coalesced: at most one write runs at a time and only the latest data is written
+let pendingLibraryJson = null;
+let libraryWriteInFlight = null;
+
+handleIpc('save-user-data', async (event, data) => {
+  pendingLibraryJson = JSON.stringify(data, null, 2);
+  if (!libraryWriteInFlight) {
+    libraryWriteInFlight = (async () => {
+      while (pendingLibraryJson !== null) {
+        const json = pendingLibraryJson;
+        pendingLibraryJson = null;
+        await writeLibraryFile(json);
+      }
+    })().finally(() => {
+      libraryWriteInFlight = null;
+    });
+  }
+  try {
+    await libraryWriteInFlight;
+    return true;
+  } catch (err) {
+    console.error('Error saving library data:', err);
+    return false;
+  }
+});

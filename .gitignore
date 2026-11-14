@@ -1,0 +1,4 @@
+# Reinstalled with "npm install" / "pip install -r requirements.txt"
+node_modules/
+__pycache__/
+*.pyc

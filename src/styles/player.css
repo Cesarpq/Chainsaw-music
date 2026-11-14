@@ -1,0 +1,559 @@
+/* Bottom Player Bar (Apple Music + Spotify aesthetic) */
+.player-bar {
+  position: fixed;
+  bottom: 0;
+  left: 0;
+  width: 100vw;
+  height: var(--player-height);
+  background: rgba(12, 12, 17, 0.88);
+  backdrop-filter: blur(32px) saturate(180%);
+  border-top: 1px solid var(--border-subtle);
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  padding: 0 24px;
+  z-index: 150;
+  box-shadow: 0 -8px 24px rgba(0, 0, 0, 0.35);
+}
+
+/* Left: Current Track Details */
+.player-track-info {
+  display: flex;
+  align-items: center;
+  gap: 14px;
+  flex: 0 0 280px;
+}
+
+.player-cover-wrap {
+  width: 56px;
+  height: 56px;
+  border-radius: var(--radius-sm);
+  overflow: hidden;
+  position: relative;
+  background: #181822;
+  box-shadow: 0 4px 12px rgba(0, 0, 0, 0.4);
+}
+
+.player-cover {
+  width: 100%;
+  height: 100%;
+  object-fit: cover;
+  transition: transform 0.3s ease;
+}
+
+.player-text {
+  display: flex;
+  flex-direction: column;
+  overflow: hidden;
+  max-width: 170px;
+}
+
+.player-title {
+  font-size: 13.5px;
+  font-weight: 600;
+  color: var(--text-main);
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.player-artist {
+  font-size: 12px;
+  color: var(--text-dim);
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.btn-player-like {
+  background: transparent;
+  border: none;
+  color: var(--text-muted);
+  cursor: pointer;
+  padding: 6px;
+  border-radius: 50%;
+  transition: var(--transition-fast);
+}
+
+.btn-player-like:hover {
+  color: #fff;
+  transform: scale(1.1);
+}
+
+.btn-player-like.liked {
+  color: #ec4899;
+}
+
+.btn-player-like.liked svg {
+  fill: #ec4899;
+}
+
+.btn-player-like svg {
+  width: 18px;
+  height: 18px;
+  stroke: currentColor;
+}
+
+/* Center: Playback Controls & Progress Bar */
+.player-center {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 6px;
+  flex: 0 1 580px;
+}
+
+.player-controls {
+  display: flex;
+  align-items: center;
+  gap: 16px;
+}
+
+.btn-control {
+  background: transparent;
+  border: none;
+  color: var(--text-dim);
+  cursor: pointer;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  padding: 6px;
+  border-radius: 50%;
+  transition: var(--transition-fast);
+}
+
+.btn-control:hover {
+  color: var(--text-main);
+  transform: scale(1.08);
+}
+
+.btn-control.active {
+  color: var(--accent-light);
+  position: relative;
+}
+
+.btn-control.active::after {
+  content: "";
+  position: absolute;
+  bottom: 0;
+  width: 4px;
+  height: 4px;
+  background: var(--accent-light);
+  border-radius: 50%;
+}
+
+/* "Repetir una": small "1" badge on the repeat icon */
+.btn-control.repeat-one::before {
+  content: "1";
+  position: absolute;
+  top: 0;
+  right: 0;
+  min-width: 11px;
+  height: 11px;
+  border-radius: 6px;
+  background: var(--accent-light);
+  color: #0a0a0d;
+  font-size: 8px;
+  font-weight: 700;
+  line-height: 11px;
+  text-align: center;
+}
+
+.btn-control svg {
+  width: 18px;
+  height: 18px;
+  stroke: currentColor;
+}
+
+.btn-control-play {
+  width: 42px;
+  height: 42px;
+  border-radius: 50%;
+  background: #fff;
+  color: #000;
+  border: none;
+  cursor: pointer;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  box-shadow: 0 4px 14px rgba(255, 255, 255, 0.2);
+  transition: var(--transition-fast);
+}
+
+.btn-control-play:hover {
+  transform: scale(1.08);
+  box-shadow: 0 6px 18px rgba(255, 255, 255, 0.35);
+}
+
+.btn-control-play svg {
+  width: 20px;
+  height: 20px;
+  fill: #000;
+  margin-left: 2px;
+}
+
+.btn-control-play.is-playing svg {
+  margin-left: 0;
+}
+
+/* Ring around the play button while a song loads or buffers */
+.btn-control-play.is-loading {
+  position: relative;
+}
+
+.btn-control-play.is-loading::after {
+  content: "";
+  position: absolute;
+  inset: -5px;
+  border: 2px solid transparent;
+  border-top-color: var(--accent-light);
+  border-radius: 50%;
+  animation: spin 0.8s linear infinite;
+}
+
+/* Progress Scrubber */
+.player-progress-row {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  width: 100%;
+}
+
+.time-stamp {
+  font-size: 11.5px;
+  color: var(--text-muted);
+  width: 38px;
+  text-align: center;
+  font-variant-numeric: tabular-nums;
+}
+
+.progress-track-wrapper {
+  position: relative;
+  flex: 1;
+  height: 18px;
+  display: flex;
+  align-items: center;
+  cursor: pointer;
+}
+
+.progress-track-bg {
+  width: 100%;
+  height: 4px;
+  background: rgba(255, 255, 255, 0.12);
+  border-radius: var(--radius-full);
+  position: relative;
+  overflow: hidden;
+  transition: height 0.15s ease;
+}
+
+.progress-track-wrapper:hover .progress-track-bg {
+  height: 6px;
+}
+
+.progress-buffered {
+  position: absolute;
+  top: 0;
+  left: 0;
+  height: 100%;
+  width: 0%;
+  background: rgba(255, 255, 255, 0.2);
+  border-radius: var(--radius-full);
+  pointer-events: none;
+}
+
+.progress-fill {
+  position: absolute;
+  top: 0;
+  left: 0;
+  height: 100%;
+  width: 0%;
+  background: var(--text-main);
+  border-radius: var(--radius-full);
+  pointer-events: none;
+  transition: background 0.2s ease;
+}
+
+.progress-track-wrapper:hover .progress-fill {
+  background: var(--accent-light);
+}
+
+.progress-thumb {
+  position: absolute;
+  top: 50%;
+  left: 0%;
+  width: 12px;
+  height: 12px;
+  background: #fff;
+  border-radius: 50%;
+  transform: translate(-50%, -50%) scale(0);
+  pointer-events: none;
+  box-shadow: 0 2px 6px rgba(0, 0, 0, 0.5);
+  transition: transform 0.15s ease;
+}
+
+.progress-track-wrapper:hover .progress-thumb {
+  transform: translate(-50%, -50%) scale(1);
+}
+
+/* Right: Tools & Volume */
+.player-right {
+  display: flex;
+  align-items: center;
+  gap: 14px;
+  flex: 0 0 280px;
+  justify-content: flex-end;
+}
+
+.btn-tool {
+  background: transparent;
+  border: none;
+  color: var(--text-dim);
+  cursor: pointer;
+  padding: 6px;
+  border-radius: var(--radius-sm);
+  transition: var(--transition-fast);
+}
+
+.btn-tool:hover {
+  color: var(--text-main);
+  background: rgba(255, 255, 255, 0.08);
+}
+
+.btn-tool.active {
+  color: var(--accent-light);
+  background: rgba(99, 102, 241, 0.15);
+}
+
+.btn-tool svg {
+  width: 18px;
+  height: 18px;
+  stroke: currentColor;
+}
+
+.volume-wrapper {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  width: 120px;
+}
+
+.btn-volume {
+  background: transparent;
+  border: none;
+  color: var(--text-dim);
+  cursor: pointer;
+  padding: 4px;
+}
+
+.btn-volume svg {
+  width: 17px;
+  height: 17px;
+  stroke: currentColor;
+}
+
+.volume-slider-wrap {
+  flex: 1;
+  height: 14px;
+  display: flex;
+  align-items: center;
+  cursor: pointer;
+  position: relative;
+}
+
+.volume-bg {
+  width: 100%;
+  height: 4px;
+  background: rgba(255, 255, 255, 0.15);
+  border-radius: var(--radius-full);
+  position: relative;
+  overflow: hidden;
+}
+
+.volume-fill {
+  position: absolute;
+  top: 0;
+  left: 0;
+  height: 100%;
+  width: 85%;
+  background: var(--text-main);
+  border-radius: var(--radius-full);
+}
+
+.volume-slider-wrap:hover .volume-fill {
+  background: var(--accent-light);
+}
+
+/* Queue Slide-over Drawer */
+.queue-drawer {
+  position: fixed;
+  top: var(--titlebar-height);
+  right: -360px;
+  width: 360px;
+  height: calc(100vh - var(--titlebar-height) - var(--player-height));
+  background: rgba(16, 16, 24, 0.94);
+  backdrop-filter: blur(28px);
+  border-left: 1px solid var(--border-subtle);
+  z-index: 120;
+  box-shadow: -10px 0 30px rgba(0, 0, 0, 0.5);
+  transition: right 0.3s cubic-bezier(0.16, 1, 0.3, 1);
+  display: flex;
+  flex-direction: column;
+  padding: 20px;
+}
+
+.queue-drawer.open {
+  right: 0;
+}
+
+.queue-header {
+  display: flex;
+  flex-wrap: wrap; /* the actions move below the title when they don't fit */
+  gap: 8px;
+  align-items: center;
+  justify-content: space-between;
+  margin-bottom: 16px;
+  padding-bottom: 12px;
+  border-bottom: 1px solid var(--border-subtle);
+}
+
+.queue-title {
+  font-size: 16px;
+  font-weight: 700;
+}
+
+.queue-actions {
+  display: flex;
+  gap: 8px;
+}
+
+.btn-queue-action {
+  background: transparent;
+  border: 1px solid var(--border-subtle);
+  color: var(--text-dim);
+  padding: 4px 10px;
+  border-radius: var(--radius-full);
+  font-size: 11px;
+  cursor: pointer;
+}
+
+.btn-queue-action:hover {
+  background: rgba(255, 255, 255, 0.08);
+  color: #fff;
+}
+
+.queue-list {
+  flex: 1;
+  overflow-y: auto;
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+
+.queue-item {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  padding: 8px 10px;
+  border-radius: var(--radius-sm);
+  background: rgba(255, 255, 255, 0.03);
+  cursor: pointer;
+  transition: var(--transition-fast);
+}
+
+.queue-item:hover {
+  background: rgba(255, 255, 255, 0.08);
+}
+
+.queue-item-thumb {
+  width: 36px;
+  height: 36px;
+  border-radius: 4px;
+  object-fit: cover;
+}
+
+.queue-item-info {
+  flex: 1;
+  overflow: hidden;
+}
+
+.queue-item-title {
+  font-size: 12.5px;
+  font-weight: 600;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.queue-item-artist {
+  font-size: 11px;
+  color: var(--text-dim);
+}
+
+/* Editable queue */
+.queue-item-remove {
+  background: transparent;
+  border: none;
+  color: var(--text-muted);
+  font-size: 12px;
+  width: 24px;
+  height: 24px;
+  border-radius: 50%;
+  cursor: pointer;
+  opacity: 0;
+  transition: var(--transition-fast);
+}
+
+.queue-item:hover .queue-item-remove {
+  opacity: 1;
+}
+
+.queue-item-remove:hover {
+  background: rgba(244, 63, 94, 0.18);
+  color: #f43f5e;
+}
+
+.queue-item.dragging {
+  opacity: 0.4;
+}
+
+.queue-item.drag-over {
+  box-shadow: inset 0 2px 0 var(--accent-light);
+}
+
+.queue-separator {
+  margin: 10px 2px 2px;
+  font-size: 10.5px;
+  font-weight: 700;
+  letter-spacing: 0.04em;
+  text-transform: uppercase;
+  color: var(--text-muted);
+}
+
+.queue-autoplay {
+  display: flex;
+  align-items: center;
+  gap: 5px;
+  font-size: 11px;
+  color: var(--text-dim);
+  cursor: pointer;
+}
+
+.queue-autoplay input {
+  accent-color: var(--accent);
+  cursor: pointer;
+}
+
+/* The player cover opens "Reproduciendo ahora" */
+#playerCoverImg {
+  cursor: pointer;
+}
+
+/* Artist name in the player opens the artist page */
+.player-artist.artist-link {
+  cursor: pointer;
+}
+
+.player-artist.artist-link:hover {
+  color: var(--text-main);
+  text-decoration: underline;
+}

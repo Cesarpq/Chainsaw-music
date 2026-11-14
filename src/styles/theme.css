@@ -1,0 +1,78 @@
+/* Light theme. Applied with body.theme-light (Ajustes → Tema). The dark theme is the
+   default defined in the other stylesheets; this file only overrides what changes. */
+body.theme-light {
+  --bg-base: #f4f4f8;
+  --bg-sidebar: rgba(255, 255, 255, 0.82);
+  --bg-card: rgba(255, 255, 255, 0.78);
+  --bg-card-hover: #ffffff;
+  --bg-glass: rgba(255, 255, 255, 0.85);
+  --bg-hover: rgba(15, 23, 42, 0.06);
+  --border-subtle: rgba(15, 23, 42, 0.10);
+  --border-highlight: rgba(15, 23, 42, 0.18);
+  --text-main: #0f172a;
+  --text-dim: #475569;
+  --text-muted: #64748b;
+  --accent-light: #6366f1;
+  --accent-glow: rgba(99, 102, 241, 0.25);
+}
+
+/* Surfaces that are dark in the default theme */
+body.theme-light .titlebar { background: rgba(255, 255, 255, 0.78); }
+body.theme-light .player-bar { background: rgba(255, 255, 255, 0.92); }
+body.theme-light .queue-drawer { background: rgba(255, 255, 255, 0.97); box-shadow: -10px 0 30px rgba(15, 23, 42, 0.12); }
+body.theme-light .lyrics-overlay { background: rgba(244, 244, 248, 0.94); }
+body.theme-light .modal-overlay { background: rgba(15, 23, 42, 0.35); }
+body.theme-light .modal-card { background: #ffffff; }
+body.theme-light .app-toast { background: rgba(255, 255, 255, 0.98); color: var(--text-main); border-color: var(--border-highlight); box-shadow: 0 10px 30px rgba(15, 23, 42, 0.15); }
+body.theme-light .search-suggest,
+body.theme-light .context-menu { background: rgba(255, 255, 255, 0.99); box-shadow: 0 16px 40px rgba(15, 23, 42, 0.18); }
+body.theme-light .list-sort option { background: #ffffff; }
+body.theme-light .card-cover-wrapper,
+body.theme-light .playlist-cover,
+body.theme-light .player-cover-wrap,
+body.theme-light .song-table-cover { background: #e2e8f0; }
+body.theme-light .eq-bands-container { background: rgba(15, 23, 42, 0.05); }
+
+/* White text that must follow the theme */
+body.theme-light .nav-item.active,
+body.theme-light .lyrics-hero-title,
+body.theme-light .lyrics-placeholder h3,
+body.theme-light .modal-input,
+body.theme-light .btn-icon-cell:hover,
+body.theme-light .btn-player-like:hover,
+body.theme-light .btn-queue-action:hover,
+body.theme-light .eq-preset-pill:hover { color: var(--text-main); }
+
+body.theme-light .btn-close-lyrics { color: var(--text-main); background: rgba(15, 23, 42, 0.06); }
+
+/* Light tints used for fields and hovers become dark tints */
+body.theme-light .search-input,
+body.theme-light .list-filter,
+body.theme-light .list-sort,
+body.theme-light .btn-secondary { background: rgba(15, 23, 42, 0.05); }
+body.theme-light .search-input:focus { background: #ffffff; }
+body.theme-light .song-row:hover,
+body.theme-light .queue-item:hover,
+body.theme-light .win-btn:hover,
+body.theme-light .context-menu-item:hover,
+body.theme-light .suggest-item:hover,
+body.theme-light .suggest-item.active,
+body.theme-light .np-up-next:hover { background: rgba(15, 23, 42, 0.06); }
+body.theme-light .queue-item,
+body.theme-light .np-up-next { background: rgba(15, 23, 42, 0.03); }
+
+/* Play button: dark circle with a white icon */
+body.theme-light .btn-control-play { background: #0f172a; }
+body.theme-light .btn-control-play svg { fill: #ffffff; }
+body.theme-light .progress-thumb { background: var(--accent); }
+body.theme-light .progress-track-bg,
+body.theme-light .volume-bg { background: rgba(15, 23, 42, 0.12); }
+body.theme-light .progress-buffered { background: rgba(15, 23, 42, 0.16); }
+
+/* Lyrics */
+body.theme-light .lyrics-line { color: rgba(15, 23, 42, 0.28); }
+body.theme-light .lyrics-line.active { color: #0f172a; text-shadow: none; filter: none; }
+body.theme-light .lyrics-plain-line { color: rgba(15, 23, 42, 0.8); }
+
+/* Softer ambient glow behind the light theme */
+body.theme-light #ambientCanvas { opacity: 0.25; }

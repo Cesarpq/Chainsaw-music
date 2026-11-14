@@ -1,0 +1,5 @@
+# Python libraries used by stream_resolver.py (YouTube audio, search and browsing).
+# Minimum versions the app was tested with; newer ones are fine (and yt-dlp should be
+# kept up to date: Ajustes → Motor de YouTube → Buscar actualización).
+yt-dlp>=2026.10.21
+ytmusicapi>=1.12.3
