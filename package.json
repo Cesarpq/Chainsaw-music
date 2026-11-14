@@ -18,9 +18,9 @@
   "license": "MIT",
   "type": "commonjs",
   "dependencies": {
-    "music-metadata": "^12.2.3"
+    "music-metadata": "^12.5.0"
   },
   "devDependencies": {
-    "electron": "^45.0.0"
+    "electron": "^45.3.2"
   }
 }
