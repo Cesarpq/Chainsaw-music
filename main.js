@@ -4,7 +4,6 @@ const { pathToFileURL } = require('url');
 const fs = require('fs');
 const { Readable } = require('stream');
 const { spawn, execFile } = require('child_process');
-const yts = require('yt-search');
 const mm = require('music-metadata');
 
 // ── IPC security ────────────────────────────────────────────────
@@ -22,6 +21,49 @@ function handleIpc(channel, handler) {
     if (!isTrustedSender(event)) throw new Error('Origen no permitido');
     return handler(event, ...args);
   });
+}
+
+// ── Device permissions ──────────────────────────────────────────
+// The app needs none of the browser permissions (camera, microphone, location,
+// notifications, clipboard, MIDI, USB, Bluetooth, serial, HID…). Electron grants
+// them by default, so every request and check is denied.
+function denyDevicePermissions(ses) {
+  ses.setPermissionRequestHandler((webContents, permission, callback) => callback(false));
+  ses.setPermissionCheckHandler(() => false);
+  ses.setDevicePermissionHandler(() => false);
+  ses.on('select-hid-device', (event, details, callback) => { event.preventDefault(); callback(''); });
+  ses.on('select-serial-port', (event, portList, webContents, callback) => { event.preventDefault(); callback(''); });
+  ses.on('select-usb-device', (event, details, callback) => { event.preventDefault(); callback(); });
+}
+
+// ── Files the page may read ─────────────────────────────────────
+// Local audio is served only from places the user chose: the downloads folder, music
+// folders picked in the folder dialog, and songs already in the library or imported.
+const approvedFolders = new Set();
+const approvedFiles = new Set();
+const normalizePath = (p) => path.resolve(String(p)).toLowerCase();
+
+function approveFolder(folder) {
+  if (typeof folder === 'string' && folder) approvedFolders.add(normalizePath(folder));
+}
+
+function approveFile(file) {
+  if (typeof file === 'string' && file) approvedFiles.add(normalizePath(file));
+}
+
+function isInsideFolder(file, folder) {
+  const rel = path.relative(folder, file);
+  return !!rel && !rel.startsWith('..') && !path.isAbsolute(rel);
+}
+
+function isApprovedMediaPath(file) {
+  const resolved = normalizePath(file);
+  if (approvedFiles.has(resolved)) return true;
+  if (isInsideFolder(resolved, normalizePath(downloadsPath))) return true;
+  for (const folder of approvedFolders) {
+    if (isInsideFolder(resolved, folder)) return true;
+  }
+  return false;
 }
 
 // YouTube video IDs: anything else must never reach yt-dlp, which would treat it as a URL
@@ -53,7 +95,7 @@ const CORS_HEADERS = { 'Access-Control-Allow-Origin': '*', 'Access-Control-Expos
 
 async function serveLocalMedia(filePath, request) {
   const mime = MEDIA_MIME_TYPES[path.extname(filePath).toLowerCase()];
-  if (!mime) return new Response('Forbidden', { status: 403, headers: CORS_HEADERS });
+  if (!mime || !isApprovedMediaPath(filePath)) return new Response('Forbidden', { status: 403, headers: CORS_HEADERS });
 
   const stats = await fs.promises.stat(filePath);
   if (!stats.isFile()) return new Response('Not found', { status: 404, headers: CORS_HEADERS });
@@ -503,6 +545,13 @@ function createWindow() {
   mainWindow.webContents.setWindowOpenHandler(() => ({ action: 'deny' }));
   mainWindow.webContents.on('will-attach-webview', (event) => event.preventDefault());
 
+  denyDevicePermissions(mainWindow.webContents.session);
+  // Without this handler Electron would pick the first Bluetooth device found
+  mainWindow.webContents.on('select-bluetooth-device', (event, devices, callback) => {
+    event.preventDefault();
+    callback('');
+  });
+
   mainWindow.loadFile(path.join(__dirname, 'src', 'index.html'));
 
   mainWindow.once('ready-to-show', () => {
@@ -904,7 +953,9 @@ async function localTrackFor(filePath) {
   try {
     if (!MEDIA_MIME_TYPES[path.extname(filePath).toLowerCase()]) return null;
     const stats = await fs.promises.stat(filePath);
-    return stats.isFile() ? await extractAudioMetadata(filePath) : null;
+    if (!stats.isFile()) return null;
+    approveFile(filePath); // the user imported a playlist that lists this file
+    return await extractAudioMetadata(filePath);
   } catch (e) {
     return null;
   }
@@ -1230,27 +1281,7 @@ handleIpc('search-music', async (event, { query, filter }) => {
     const res = await searchMusicWithDaemon(query.trim(), filter || 'songs');
     return res;
   } catch (e) {
-    // The yt-search fallback only finds songs
-    if (!filter || filter === 'songs') {
-      try {
-        const results = await yts(query.trim() + ' official audio');
-        const songs = (results.videos || []).slice(0, 30).map(v => ({
-          id: v.videoId,
-          videoId: v.videoId,
-          title: v.title,
-          artist: v.author?.name || 'Artista',
-          duration: v.seconds,
-          durationStr: v.timestamp,
-          thumbnail: v.thumbnail || `https://i.ytimg.com/vi/${v.videoId}/hqdefault.jpg`,
-          isOnline: true,
-          isStudio: true
-        }));
-        return { songs };
-      } catch (err) {
-        return { songs: [], error: err.message };
-      }
-    }
-    return { [filter]: [], error: e.message };
+    return { [filter || 'songs']: [], error: e.message };
   }
 });
 
@@ -1328,12 +1359,13 @@ handleIpc('select-folder-dialog', async () => {
   if (result.canceled || !result.filePaths || result.filePaths.length === 0) {
     return null;
   }
+  approveFolder(result.filePaths[0]);
   return result.filePaths[0];
 });
 
-// IPC Scan Local Folder
+// IPC Scan Local Folder: only folders the user picked (now or in an earlier session)
 handleIpc('scan-folder', async (event, folderPath) => {
-  if (!folderPath) return [];
+  if (typeof folderPath !== 'string' || !approvedFolders.has(normalizePath(folderPath))) return [];
   const filePaths = await scanDirectory(folderPath);
   const songs = [];
   
@@ -1375,6 +1407,13 @@ handleIpc('load-user-data', async () => {
       // Forget downloads whose file was removed outside the app
       result.downloads = result.downloads.filter(d => !d.path || fs.existsSync(d.path));
     }
+
+    // Folders and local songs the user already added may be played again
+    (Array.isArray(result.scannedFolders) ? result.scannedFolders : []).forEach(approveFolder);
+    const songLists = [result.favorites, result.history, result.downloads,
+      ...(Array.isArray(result.playlists) ? result.playlists.map(p => p && p.songs) : []),
+      result.stats && result.stats.songs ? Object.values(result.stats.songs) : []];
+    songLists.forEach(list => (Array.isArray(list) ? list : []).forEach(s => s && s.isLocal && approveFile(s.path)));
 
     // Auto-detect any downloaded audio files on disk (skips .part and other non-audio files)
     if (fs.existsSync(downloadsPath)) {

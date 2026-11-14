@@ -2122,8 +2122,15 @@ class AuraApp {
   // does not double them.
   _mergeLibrary(incoming) {
     const keyOf = (s) => s && (s.id || s.videoId);
+    // Paths to files on another computer mean nothing here (and must not become files
+    // this app may read): imported songs keep only what is needed to stream them
     const songsOf = (arr) => Array.isArray(arr)
-      ? arr.filter(s => s && typeof s === 'object' && keyOf(s) && typeof s.title === 'string')
+      ? arr
+        .filter(s => s && typeof s === 'object' && typeof s.title === 'string' && /^[A-Za-z0-9_-]{11}$/.test(s.videoId || ''))
+        .map(({ path, filePath, isLocal, isDownloaded, cover, ...song }) => ({
+          ...song,
+          ...(typeof cover === 'string' && /^https:/.test(cover) ? { cover } : {})
+        }))
       : [];
     const summary = { favorites: 0, playlists: 0, playlistSongs: 0 };
 
@@ -2184,7 +2191,8 @@ class AuraApp {
         });
       });
       Object.entries(incoming.stats.songs || {}).forEach(([k, s]) => {
-        if (!stats.songs[k] && s && typeof s.title === 'string') stats.songs[k] = s;
+        const [clean] = songsOf([s]);
+        if (!stats.songs[k] && clean) stats.songs[k] = clean;
       });
       Object.entries(incoming.stats.artists || {}).forEach(([k, a]) => {
         if (!stats.artists[k] && a && typeof a.name === 'string') stats.artists[k] = a;

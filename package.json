@@ -6,13 +6,19 @@
   "scripts": {
     "start": "electron ."
   },
-  "keywords": ["music", "player", "spotify", "apple-music", "adfree", "streaming"],
+  "keywords": [
+    "music",
+    "player",
+    "spotify",
+    "apple-music",
+    "adfree",
+    "streaming"
+  ],
   "author": "Cesar",
   "license": "MIT",
   "type": "commonjs",
   "dependencies": {
-    "music-metadata": "^12.2.3",
-    "yt-search": "^2.13.1"
+    "music-metadata": "^12.2.3"
   },
   "devDependencies": {
     "electron": "^45.0.0"

@@ -93,5 +93,5 @@ Puedes iniciarla de dos formas:
 
 - **Shell:** Electron 45 (Aceleración por GPU, Ventana Frameless personalizada)
 - **Audio Engine:** HTML5 Audio + Web Audio API DSP (10-Band BiquadFilter, AnalyserNode)
-- **Streaming & Metadata:** Python yt-dlp daemon + yt-search + music-metadata
+- **Streaming & Metadata:** Python yt-dlp + ytmusicapi daemon + music-metadata
 - **Letras:** API LRCLIB (LRC Parser con interpolación temporal)
