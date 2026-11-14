@@ -3,6 +3,7 @@ const path = require('path');
 const { pathToFileURL } = require('url');
 const fs = require('fs');
 const { Readable } = require('stream');
+const crypto = require('crypto');
 const { spawn, execFile } = require('child_process');
 const mm = require('music-metadata');
 
@@ -148,6 +149,99 @@ async function proxyRemoteMedia(target, request) {
   return new Response(upstream.body, { status: upstream.status, headers });
 }
 
+// ── Cover cache: covers keep showing without internet ───────────
+// Cover images from YouTube's image servers are redirected here (see
+// routeCoversThroughCache). The first time they are downloaded and saved; after
+// that they are served from disk, with or without a connection.
+const COVER_HOSTS = /(^|\.)(ytimg\.com|googleusercontent\.com|ggpht\.com)$/i;
+const COVER_URL_PATTERNS = ['https://*.ytimg.com/*', 'https://*.googleusercontent.com/*', 'https://*.ggpht.com/*'];
+const COVER_CACHE_MAX_BYTES = 300 * 1024 * 1024;
+const COVER_MAX_BYTES = 5 * 1024 * 1024;
+
+function coverCacheDir() {
+  return path.join(app.getPath('userData'), 'cover-cache');
+}
+
+function coverFileFor(url) {
+  return path.join(coverCacheDir(), crypto.createHash('sha1').update(url).digest('hex'));
+}
+
+function imageType(buf) {
+  if (buf[0] === 0xFF && buf[1] === 0xD8) return 'image/jpeg';
+  if (buf[0] === 0x89 && buf[1] === 0x50) return 'image/png';
+  if (buf.slice(0, 4).toString() === 'RIFF' && buf.slice(8, 12).toString() === 'WEBP') return 'image/webp';
+  if (buf.slice(0, 3).toString() === 'GIF') return 'image/gif';
+  return null;
+}
+
+async function serveCover(target) {
+  let url;
+  try {
+    url = new URL(target);
+  } catch (e) {
+    return new Response('Bad request', { status: 400, headers: CORS_HEADERS });
+  }
+  if (url.protocol !== 'https:' || !COVER_HOSTS.test(url.hostname)) {
+    return new Response('Forbidden', { status: 403, headers: CORS_HEADERS });
+  }
+
+  const file = coverFileFor(url.href);
+  try {
+    const cached = await fs.promises.readFile(file);
+    const now = new Date();
+    fs.promises.utimes(file, now, now).catch(() => {}); // recently used: kept when the cache is trimmed
+    return new Response(cached, { headers: { ...CORS_HEADERS, 'Content-Type': imageType(cached) || 'image/jpeg' } });
+  } catch (e) {
+    // Not cached yet
+  }
+
+  try {
+    const res = await net.fetch(url.href);
+    if (!res.ok) return new Response(null, { status: res.status, headers: CORS_HEADERS });
+    const buf = Buffer.from(await res.arrayBuffer());
+    if (imageType(buf) && buf.length <= COVER_MAX_BYTES) {
+      await fs.promises.mkdir(coverCacheDir(), { recursive: true });
+      await fs.promises.writeFile(file, buf).catch(() => {});
+    }
+    return new Response(buf, { headers: { ...CORS_HEADERS, 'Content-Type': res.headers.get('content-type') || 'image/jpeg' } });
+  } catch (e) {
+    return new Response('Sin conexión', { status: 504, headers: CORS_HEADERS });
+  }
+}
+
+// Images the page loads from those hosts go through the cache. Requests made by
+// the main process itself (serveCover's own download) are not redirected.
+function routeCoversThroughCache(ses) {
+  ses.webRequest.onBeforeRequest({ urls: COVER_URL_PATTERNS }, (details, callback) => {
+    if (details.resourceType === 'image' && details.webContentsId) {
+      callback({ redirectURL: `aura-media://cover/?u=${encodeURIComponent(details.url)}` });
+      return;
+    }
+    callback({});
+  });
+}
+
+// Keeps the cache under its size limit, removing the covers unused for longest
+async function trimCoverCache() {
+  try {
+    const dir = coverCacheDir();
+    const files = await Promise.all((await fs.promises.readdir(dir)).map(async (name) => {
+      const stats = await fs.promises.stat(path.join(dir, name));
+      return { name, size: stats.size, used: stats.mtimeMs };
+    }));
+    let total = files.reduce((sum, f) => sum + f.size, 0);
+    if (total <= COVER_CACHE_MAX_BYTES) return;
+    files.sort((a, b) => a.used - b.used);
+    for (const f of files) {
+      if (total <= COVER_CACHE_MAX_BYTES * 0.8) break;
+      await fs.promises.unlink(path.join(dir, f.name)).catch(() => {});
+      total -= f.size;
+    }
+  } catch (e) {
+    // No cache yet
+  }
+}
+
 function registerMediaProtocol() {
   protocol.handle('aura-media', async (request) => {
     try {
@@ -157,6 +251,9 @@ function registerMediaProtocol() {
       }
       if (url.hostname === 'remote') {
         return await proxyRemoteMedia(url.searchParams.get('u') || '', request);
+      }
+      if (url.hostname === 'cover') {
+        return await serveCover(url.searchParams.get('u') || '');
       }
       return new Response('Not found', { status: 404, headers: CORS_HEADERS });
     } catch (err) {
@@ -546,6 +643,7 @@ function createWindow() {
   mainWindow.webContents.on('will-attach-webview', (event) => event.preventDefault());
 
   denyDevicePermissions(mainWindow.webContents.session);
+  routeCoversThroughCache(mainWindow.webContents.session);
   // Without this handler Electron would pick the first Bluetooth device found
   mainWindow.webContents.on('select-bluetooth-device', (event, devices, callback) => {
     event.preventDefault();
@@ -584,6 +682,7 @@ app.whenReady().then(() => {
   Menu.setApplicationMenu(null);
   ensureStorage();
   cleanPartialDownloads();
+  trimCoverCache();
   registerMediaProtocol();
   startResolverDaemon();
   createWindow();

@@ -74,6 +74,8 @@ class AuraApp {
     this._editingPlaylistId = null;
     this._bulkDownload = null;       // running "Descargar todo"
     this._importJob = null;          // running playlist import ({ cancelled })
+    this._coverQueue = new Set();    // cover URLs waiting to be saved for offline use
+    this._coverLoads = 0;
     this._importResultPlaylistId = null;
     this._suggestReq = 0;
     this._suggestTimer = null;
@@ -1121,6 +1123,7 @@ class AuraApp {
 
         if (!this.userData.downloads) this.userData.downloads = [];
         this.userData.downloads.push(downloadedRecord);
+        this._cacheCovers([downloadedRecord, song]);
         await this._saveUserData();
         this._updateBadges();
         ok = true;
@@ -1435,6 +1438,30 @@ class AuraApp {
     const timeTotal = document.getElementById('timeTotal');
     if (timeCurrent) timeCurrent.textContent = '0:00';
     if (timeTotal) timeTotal.textContent = this.formatSeconds(duration || 0);
+  }
+
+  // Saves the covers of songs kept in the library (downloads, favorites, playlists)
+  // so they also show without internet. Loading the image is enough: the main
+  // process stores it on the way. Four at a time, so a big import doesn't flood.
+  _cacheCovers(songs) {
+    for (const song of songs || []) {
+      const url = song && (song.cover || song.thumbnail);
+      if (typeof url === 'string' && url.startsWith('https://')) this._coverQueue.add(url);
+    }
+    const next = () => {
+      if (this._coverLoads >= 4 || this._coverQueue.size === 0) return;
+      const url = this._coverQueue.values().next().value;
+      this._coverQueue.delete(url);
+      this._coverLoads++;
+      const img = new Image();
+      img.onload = img.onerror = () => {
+        this._coverLoads--;
+        next();
+      };
+      img.src = url;
+      next();
+    };
+    next();
   }
 
   _showToast(message) {
@@ -2107,6 +2134,7 @@ class AuraApp {
     }
     if (!incoming) return;
     const summary = this._mergeLibrary(incoming);
+    this._cacheCovers([...this.userData.favorites, ...this.userData.playlists.flatMap(p => p.songs)]);
     this._saveUserData();
     this._renderPlaylistsSidebar();
     this._updateBadges();
@@ -2767,6 +2795,7 @@ class AuraApp {
       this.userData.favorites.splice(existingIndex, 1);
     } else {
       this.userData.favorites.push({ ...song });
+      this._cacheCovers([song]);
     }
 
     this._saveUserData();
@@ -3204,6 +3233,7 @@ class AuraApp {
             const id = this.trackToAdd.id || this.trackToAdd.videoId;
             if (!pl.songs.some(s => (s.id || s.videoId) === id)) {
               pl.songs.push({ ...this.trackToAdd });
+              this._cacheCovers([this.trackToAdd]);
               this._saveUserData();
             }
           }
@@ -3336,6 +3366,7 @@ class AuraApp {
     this.userData.playlists.push(pl);
     this._saveUserData();
     this._renderPlaylistsSidebar();
+    this._cacheCovers(cover ? [...pl.songs, { cover }] : pl.songs);
     return pl;
   }
 

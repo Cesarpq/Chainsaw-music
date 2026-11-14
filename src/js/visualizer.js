@@ -40,13 +40,37 @@ class AudioVisualizer {
   }
 
   setPaletteFromImage(imgElement) {
+    let imgData;
     try {
-      const offscreen = document.createElement('canvas');
-      offscreen.width = 16;
-      offscreen.height = 16;
-      const ctx = offscreen.getContext('2d');
-      ctx.drawImage(imgElement, 0, 0, 16, 16);
-      const imgData = ctx.getImageData(0, 0, 16, 16).data;
+      imgData = this._readPixels(imgElement);
+    } catch (e) {
+      // Online covers are served through the app's cover cache (another origin), which
+      // makes the shown image unreadable. A CORS copy of the cached image is readable.
+      if (!/^https:/.test(imgElement.src)) return;
+      const copy = new Image();
+      copy.crossOrigin = 'anonymous';
+      copy.onload = () => {
+        try {
+          this._applyPalette(this._readPixels(copy));
+        } catch (err) {}
+      };
+      copy.src = `aura-media://cover/?u=${encodeURIComponent(imgElement.src)}`;
+      return;
+    }
+    this._applyPalette(imgData);
+  }
+
+  _readPixels(img) {
+    const offscreen = document.createElement('canvas');
+    offscreen.width = 16;
+    offscreen.height = 16;
+    const ctx = offscreen.getContext('2d');
+    ctx.drawImage(img, 0, 0, 16, 16);
+    return ctx.getImageData(0, 0, 16, 16).data;
+  }
+
+  _applyPalette(imgData) {
+    try {
 
       let r1 = 0, g1 = 0, b1 = 0, count1 = 0;
       let r2 = 0, g2 = 0, b2 = 0, count2 = 0;
