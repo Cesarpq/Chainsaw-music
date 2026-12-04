@@ -3,6 +3,9 @@
  * High-performance orchestrator for streaming, offline downloads, local library, playlists, and UI.
  */
 
+// A song paused for longer than this gets a fresh stream link when it resumes
+const STALE_STREAM_PAUSE_MS = 60 * 60 * 1000;
+
 // Broken images fall back to the default cover. One listener for the whole page,
 // instead of inline onerror="" attributes, which the Content-Security-Policy blocks.
 document.addEventListener('error', (e) => {
@@ -2263,6 +2266,8 @@ class ChainsawApp {
     const progressBuffered = document.getElementById('progressBuffered');
 
     this.audio.onPlayStateChange = (isPlaying) => {
+      // When playback stopped, to reload old stream links on resume (see togglePlayback)
+      this._pausedAt = isPlaying ? 0 : (this._pausedAt || Date.now());
       this._syncTray();
       if (isPlaying) {
         btnPlayPause.classList.add('is-playing');
@@ -2505,10 +2510,15 @@ class ChainsawApp {
       this._restartCurrentAt(this._pendingSeekRatio);
       return;
     }
-    // A failed or expired stream cannot resume: load it again from the same position
+    // A failed or expired stream cannot resume: load it again from the same position.
+    // After a long pause an online song's link has likely expired too (YouTube's last a
+    // few hours): it is renewed before resuming, instead of failing and skipping the song.
     const deckAudio = this.audio.audio;
-    if (!this.audio.isPlaying && deckAudio.error && this.audio.currentTrack) {
+    const track = this.audio.currentTrack;
+    const longPaused = this._pausedAt > 0 && Date.now() - this._pausedAt > STALE_STREAM_PAUSE_MS;
+    if (!this.audio.isPlaying && track && (deckAudio.error || (longPaused && !track.isLocal))) {
       const dur = deckAudio.duration;
+      this._pausedAt = 0;
       this._restartCurrentAt(isFinite(dur) && dur > 0 ? deckAudio.currentTime / dur : null);
       return;
     }

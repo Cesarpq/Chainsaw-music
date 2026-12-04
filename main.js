@@ -4,7 +4,7 @@ const { pathToFileURL, fileURLToPath } = require('url');
 const fs = require('fs');
 const { Readable } = require('stream');
 const crypto = require('crypto');
-const { spawn, execFile } = require('child_process');
+const { spawn, execFile, execFileSync } = require('child_process');
 const mm = require('music-metadata');
 
 // ── IPC security ────────────────────────────────────────────────
@@ -219,6 +219,32 @@ function imageType(buf) {
   return null;
 }
 
+const COVER_TIMEOUT_MS = 15000;
+
+// Reads a response body, giving up (null) as soon as it passes maxBytes
+async function readLimited(res, maxBytes) {
+  const declared = Number(res.headers.get('content-length'));
+  if (declared > maxBytes) {
+    res.body?.cancel().catch(() => {});
+    return null;
+  }
+  if (!res.body) return Buffer.alloc(0);
+  const reader = res.body.getReader();
+  const chunks = [];
+  let size = 0;
+  for (;;) {
+    const { done, value } = await reader.read();
+    if (done) break;
+    size += value.length;
+    if (size > maxBytes) {
+      reader.cancel().catch(() => {});
+      return null;
+    }
+    chunks.push(Buffer.from(value));
+  }
+  return Buffer.concat(chunks);
+}
+
 async function serveCover(target) {
   let url;
   try {
@@ -241,10 +267,11 @@ async function serveCover(target) {
   }
 
   try {
-    const res = await net.fetch(url.href);
+    const res = await net.fetch(url.href, { signal: AbortSignal.timeout(COVER_TIMEOUT_MS) });
     if (!res.ok) return new Response(null, { status: res.status, headers: CORS_HEADERS });
-    const buf = Buffer.from(await res.arrayBuffer());
-    if (imageType(buf) && buf.length <= COVER_MAX_BYTES) {
+    const buf = await readLimited(res, COVER_MAX_BYTES);
+    if (!buf) return new Response('Imagen demasiado grande', { status: 502, headers: CORS_HEADERS });
+    if (imageType(buf)) {
       await fs.promises.mkdir(coverCacheDir(), { recursive: true });
       await fs.promises.writeFile(file, buf).catch(() => {});
     }
@@ -505,11 +532,45 @@ async function cleanPartialDownloads() {
   }
 }
 
+// ── Which Python to run ─────────────────────────────────────────
+// "python" on the PATH is usually right, but on Windows it can be the Microsoft Store
+// placeholder (it only prints how to install Python). The py launcher is tried next.
+const PYTHON_CANDIDATES = [
+  { cmd: 'python', args: [] },
+  { cmd: 'py', args: ['-3'] },
+  { cmd: 'python3', args: [] }
+];
+let pythonCommand = null;
+
+function python() {
+  if (pythonCommand) return pythonCommand;
+  for (const candidate of PYTHON_CANDIDATES) {
+    try {
+      const out = execFileSync(candidate.cmd, [...candidate.args, '-c', 'import sys; print(sys.version_info[0])'],
+        { windowsHide: true, timeout: 10000, encoding: 'utf8', stdio: ['ignore', 'pipe', 'ignore'] });
+      if (out.trim() === '3') {
+        pythonCommand = candidate;
+        return pythonCommand;
+      }
+    } catch (e) {
+      // Not installed, or the Store placeholder: try the next one
+    }
+  }
+  pythonCommand = PYTHON_CANDIDATES[0]; // none answered: the error shows when it is used
+  return pythonCommand;
+}
+
+const pythonArgs = (args) => [...python().args, ...args];
+
+function execPython(args, options, callback) {
+  return execFile(python().cmd, pythonArgs(args), options, callback);
+}
+
 // Start persistent Python stream resolver daemon
 function startResolverDaemon() {
   const scriptPath = path.join(__dirname, 'stream_resolver.py');
   try {
-    streamResolverProcess = spawn('python', [scriptPath, '--daemon'], {
+    streamResolverProcess = spawn(python().cmd, pythonArgs([scriptPath, '--daemon']), {
       windowsHide: true,
       stdio: ['pipe', 'pipe', 'pipe']
     });
@@ -642,7 +703,7 @@ const ONE_SHOT_TIMEOUT_MS = 90 * 1000;
 function resolveWithOneShot(videoId) {
   return new Promise((resolve, reject) => {
     const scriptPath = path.join(__dirname, 'stream_resolver.py');
-    execFile('python', [scriptPath, videoId], { windowsHide: true, timeout: ONE_SHOT_TIMEOUT_MS }, (err, stdout) => {
+    execPython([scriptPath, videoId], { windowsHide: true, timeout: ONE_SHOT_TIMEOUT_MS }, (err, stdout) => {
       if (err) return reject(err);
       try {
         const jsonLines = stdout.split('\n').map(l => l.trim()).filter(l => l.startsWith('{') && l.endsWith('}'));
@@ -727,7 +788,7 @@ function startDownload(videoId) {
 function downloadWithOneShot(videoId) {
   return new Promise((resolve, reject) => {
     const scriptPath = path.join(__dirname, 'stream_resolver.py');
-    execFile('python', [scriptPath, '--download', videoId, downloadsPath], { windowsHide: true, timeout: DOWNLOAD_TIMEOUT_MS }, (err, stdout) => {
+    execPython([scriptPath, '--download', videoId, downloadsPath], { windowsHide: true, timeout: DOWNLOAD_TIMEOUT_MS }, (err, stdout) => {
       if (err) return reject(err);
       try {
         const jsonLines = stdout.split('\n').map(l => l.trim()).filter(l => l.startsWith('{') && l.endsWith('}'));
@@ -930,9 +991,10 @@ app.whenReady().then(() => {
   cleanPartialDownloads();
   trimCoverCache();
   registerMediaProtocol();
-  startResolverDaemon();
   createWindow();
   createTray();
+  // After the window: finding Python can take a moment the first time
+  if (!streamResolverProcess) startResolverDaemon();
 
   app.on('activate', () => {
     if (BrowserWindow.getAllWindows().length === 0) createWindow();
@@ -1050,7 +1112,7 @@ handleIpc('toggle-fullscreen', (event, enabled) => {
 // app can update it with pip (into the same place it is installed).
 function runPython(args, timeoutMs) {
   return new Promise((resolve) => {
-    execFile('python', args, { windowsHide: true, timeout: timeoutMs, maxBuffer: 8 * 1024 * 1024 }, (err, stdout, stderr) => {
+    execPython(args, { windowsHide: true, timeout: timeoutMs, maxBuffer: 8 * 1024 * 1024 }, (err, stdout, stderr) => {
       resolve({ err, stdout: String(stdout || ''), stderr: String(stderr || '') });
     });
   });
@@ -1547,7 +1609,7 @@ function searchMusicWithDaemon(query, filter = 'songs') {
 function searchMusicWithOneShot(query, filter = 'songs') {
   return new Promise((resolve, reject) => {
     const scriptPath = path.join(__dirname, 'stream_resolver.py');
-    execFile('python', [scriptPath, '--search', query, filter], { windowsHide: true, timeout: ONE_SHOT_TIMEOUT_MS }, (err, stdout) => {
+    execPython([scriptPath, '--search', query, filter], { windowsHide: true, timeout: ONE_SHOT_TIMEOUT_MS }, (err, stdout) => {
       if (err) return reject(err);
       try {
         const jsonLines = stdout.split('\n').map(l => l.trim()).filter(l => l.startsWith('{') && l.endsWith('}'));
@@ -1600,7 +1662,7 @@ function getAlbumWithDaemon(browseId) {
 function getAlbumWithOneShot(browseId) {
   return new Promise((resolve, reject) => {
     const scriptPath = path.join(__dirname, 'stream_resolver.py');
-    execFile('python', [scriptPath, '--album', browseId], { windowsHide: true, timeout: ONE_SHOT_TIMEOUT_MS }, (err, stdout) => {
+    execPython([scriptPath, '--album', browseId], { windowsHide: true, timeout: ONE_SHOT_TIMEOUT_MS }, (err, stdout) => {
       if (err) return reject(err);
       try {
         const jsonLines = stdout.split('\n').map(l => l.trim()).filter(l => l.startsWith('{') && l.endsWith('}'));
@@ -1653,7 +1715,7 @@ function daemonCall(action, params = {}, timeoutMs = 20000) {
 function oneShotCall(payload) {
   return new Promise((resolve, reject) => {
     const scriptPath = path.join(__dirname, 'stream_resolver.py');
-    execFile('python', [scriptPath, '--request', JSON.stringify(payload)], { windowsHide: true, timeout: ONE_SHOT_TIMEOUT_MS, maxBuffer: 32 * 1024 * 1024 }, (err, stdout) => {
+    execPython([scriptPath, '--request', JSON.stringify(payload)], { windowsHide: true, timeout: ONE_SHOT_TIMEOUT_MS, maxBuffer: 32 * 1024 * 1024 }, (err, stdout) => {
       if (err) return reject(err);
       try {
         const jsonLines = stdout.split('\n').map(l => l.trim()).filter(l => l.startsWith('{') && l.endsWith('}'));
@@ -1898,18 +1960,26 @@ async function readLibraryFile() {
       return JSON.parse((await fs.promises.readFile(file, 'utf8')).replace(/^﻿/, ''));
     } catch (err) {
       console.error('Unreadable library file:', file, err.message);
+      if (file === libraryDataFile) {
+        // Moved aside: the next save would otherwise copy it over the good backup
+        await fs.promises.rename(libraryDataFile, `${libraryDataFile}.corrupt-${Date.now()}`).catch(() => {});
+      }
     }
-  }
-  if (fs.existsSync(libraryDataFile)) {
-    await fs.promises.copyFile(libraryDataFile, `${libraryDataFile}.corrupt-${Date.now()}`);
   }
   return null;
 }
 
-// Write to a temp file and rename over the library, keeping the previous version as .bak
+// Write to a temp file and rename over the library, keeping the previous version as .bak.
+// The data is flushed to disk before the rename, so a power cut can't leave an empty file.
 async function writeLibraryFile(json) {
   const tmpFile = libraryDataFile + '.tmp';
-  await fs.promises.writeFile(tmpFile, json, 'utf8');
+  const handle = await fs.promises.open(tmpFile, 'w');
+  try {
+    await handle.writeFile(json, 'utf8');
+    await handle.sync();
+  } finally {
+    await handle.close();
+  }
   if (fs.existsSync(libraryDataFile)) {
     await fs.promises.copyFile(libraryDataFile, libraryBackupFile);
   }

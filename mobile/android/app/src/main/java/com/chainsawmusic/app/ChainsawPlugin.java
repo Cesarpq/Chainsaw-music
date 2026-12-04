@@ -503,18 +503,18 @@ public class ChainsawPlugin extends Plugin {
             String text = null;
             for (File f : new File[] { main, backup }) {
                 if (!f.isFile()) continue;
-                try {
-                    String candidate = decodeText(readBytes(new FileInputStream(f), Long.MAX_VALUE));
+                try (InputStream in = new FileInputStream(f)) {
+                    String candidate = decodeText(readBytes(in, Long.MAX_VALUE));
                     new JSONObject(candidate); // must be readable
                     text = candidate;
                     break;
                 } catch (Exception e) {
                     Log.w(TAG, "Unreadable library file " + f.getName(), e);
+                    if (f == main) {
+                        // Kept aside: the next save would otherwise copy it over the good backup
+                        main.renameTo(new File(main.getPath() + ".corrupt-" + System.currentTimeMillis()));
+                    }
                 }
-            }
-            if (text == null && main.isFile()) {
-                // Keep the unreadable library aside so the next save doesn't replace it silently
-                main.renameTo(new File(main.getPath() + ".corrupt-" + System.currentTimeMillis()));
             }
             ret.put("text", text);
             JSArray downloads = new JSArray();
@@ -544,9 +544,10 @@ public class ChainsawPlugin extends Plugin {
             try {
                 File main = libraryFile();
                 File tmp = new File(main.getPath() + ".tmp");
-                try (OutputStream out = new FileOutputStream(tmp)) {
+                try (FileOutputStream out = new FileOutputStream(tmp)) {
                     out.write(text.getBytes(StandardCharsets.UTF_8));
                     out.flush();
+                    out.getFD().sync(); // on disk before the rename: a power cut can't leave it empty
                 }
                 if (main.isFile()) copyFile(main, new File(main.getPath() + ".bak"));
                 if (!tmp.renameTo(main)) throw new IOException("No se pudo guardar la biblioteca");
