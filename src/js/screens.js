@@ -1,6 +1,7 @@
 /**
- * Chainsaw Music for Android: screen extras for the phone design (styles/mobile.css).
- * Ideas taken from the big music apps, built on the desktop page's own data and handlers:
+ * Chainsaw Music: screen extras of the redesign (desktop: styles/redesign.css,
+ * Android: mobile/web/styles/mobile.css). Ideas taken from the big music apps, built on
+ * the page's own data and handlers:
  *  - Home: a large greeting, shortcut chips and a grid of quick-access tiles
  *    (recently played albums and your playlists).
  *  - Search: before searching, colorful category tiles (genres and moods).
@@ -149,10 +150,10 @@
   }
 
   function watchSearch(app) {
-    // Opening "Buscar" with an empty search box shows the categories
-    document.querySelector('.m-tabbar')?.addEventListener('click', (e) => {
-      const tab = e.target.closest('.m-tab[data-view="search"]');
-      if (tab && !$('#globalSearchInput')?.value.trim()) setBrowse(true);
+    // Opening the search view with an empty search box shows the categories (the
+    // phone's "Buscar" tab clicks this same sidebar item)
+    document.querySelector('.sidebar .nav-item[data-view="search"]')?.addEventListener('click', () => {
+      if (!$('#globalSearchInput')?.value.trim()) setBrowse(true);
     }, true);
     // Any search (typed or a category) leaves browse mode
     const title = $('#searchResultsTitle');
@@ -248,6 +249,7 @@
 
   // ── Texts written for the desktop ──────────────────────────────
   function fixTexts() {
+    if (!document.documentElement.classList.contains('is-android')) return;
     document.querySelectorAll('#viewSettings .settings-desc').forEach((p) => {
       p.textContent = p.textContent.replace('modo claro u oscuro de Windows', 'modo claro u oscuro del teléfono');
     });

@@ -17,11 +17,11 @@ const indexFile = path.join(out, 'index.html');
 let html = fs.readFileSync(indexFile, 'utf8');
 
 const css = '  <link rel="stylesheet" href="styles/mobile.css">\n</head>';
-// mobile-ui.js adds the phone navigation (menu drawer, bottom tabs, player sheet) and
-// mobile-screens.js the screen extras (home tiles, search categories, cover colors).
+// mobile-ui.js adds the phone navigation (menu drawer, bottom tabs, player sheet); the
+// screen extras of the redesign (src/js/screens.js) are shared with the desktop app.
 // native-audio.js takes the place of audio.js: the music plays in the native player
 // (PlaybackService) instead of the WebView, behind the same AudioEngine interface.
-const bridge = '  <script src="js/android-bridge.js"></script>\n  <script src="js/mobile-ui.js"></script>\n  <script src="js/mobile-screens.js"></script>\n  <script src="js/native-audio.js"></script>';
+const bridge = '  <script src="js/android-bridge.js"></script>\n  <script src="js/mobile-ui.js"></script>\n  <script src="js/native-audio.js"></script>';
 if (!html.includes('</head>') || !html.includes('<script src="js/audio.js"></script>')) {
   throw new Error('index.html changed: update scripts/build-web.js');
 }
