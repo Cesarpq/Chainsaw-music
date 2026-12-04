@@ -1,5 +1,5 @@
 """
-Aura Music - High Performance Stream URL Resolver, Official Music Catalog & Offline Downloader
+Chainsaw Music - High Performance Stream URL Resolver, Official Music Catalog & Offline Downloader
 Powered by ytmusicapi and yt-dlp for pure studio audio, albums, and ad-free streaming.
 """
 

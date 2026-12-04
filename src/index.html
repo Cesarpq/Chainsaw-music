@@ -4,10 +4,10 @@
   <meta charset="UTF-8">
   <!-- Scripts only from the app itself (no inline or remote code); network access only
        to the lyrics service and the app's own audio protocol -->
-  <meta http-equiv="Content-Security-Policy" content="default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' https: data: file: aura-media:; media-src 'self' aura-media:; connect-src 'self' https://lrclib.net aura-media:; font-src 'self'; object-src 'none'; base-uri 'none'; form-action 'none'; frame-src 'none'">
+  <meta http-equiv="Content-Security-Policy" content="default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' https: data: file: chainsaw-media:; media-src 'self' chainsaw-media:; connect-src 'self' https://lrclib.net chainsaw-media:; font-src 'self'; object-src 'none'; base-uri 'none'; form-action 'none'; frame-src 'none'">
 
   <meta name="viewport" content="width=device-width, initial-scale=1.0">
-  <title>Aura Music</title>
+  <title>Chainsaw Music</title>
   <link rel="stylesheet" href="styles/main.css">
   <link rel="stylesheet" href="styles/player.css">
   <link rel="stylesheet" href="styles/lyrics.css">
@@ -37,7 +37,7 @@
         <svg class="brand-icon" viewBox="0 0 24 24">
           <path d="M12 2a10 10 0 1 0 10 10A10 10 0 0 0 12 2zm1 14.5a2.5 2.5 0 1 1 2.5-2.5 2.5 2.5 0 0 1-2.5 2.5zm3-8.5l-4 1.2v6.1a3.5 3.5 0 1 0-2 3.1V6.2l6-1.7z" />
         </svg>
-        <span>AURA MUSIC</span>
+        <span>CHAINSAW MUSIC</span>
       </div>
 
       <div class="titlebar-search">
@@ -692,7 +692,7 @@
           <img id="playerCoverImg" class="player-cover" src="assets/default-cover.svg" alt="Cover">
         </div>
         <div class="player-text">
-          <span id="playerTrackTitle" class="player-title">Aura Music</span>
+          <span id="playerTrackTitle" class="player-title">Chainsaw Music</span>
           <span id="playerTrackArtist" class="player-artist">Selecciona una canción</span>
         </div>
         <button id="btnPlayerLike" class="btn-player-like" title="Marcar como favorita">

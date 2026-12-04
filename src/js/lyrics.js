@@ -1,5 +1,5 @@
 /**
- * Aura Music - Apple Music Style Synchronized Lyrics Engine
+ * Chainsaw Music - Apple Music Style Synchronized Lyrics Engine
  * Leverages LRCLIB API for zero-ad, community-driven millisecond synced lyrics.
  */
 

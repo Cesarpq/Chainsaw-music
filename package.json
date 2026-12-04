@@ -1,7 +1,7 @@
 {
-  "name": "aura-music",
+  "name": "chainsaw-music",
   "version": "1.0.0",
-  "description": "Aura Music - Reproductor de música personal y streaming ultra-optimizado sin anuncios",
+  "description": "Chainsaw Music - Reproductor de música personal y streaming ultra-optimizado sin anuncios",
   "main": "main.js",
   "scripts": {
     "start": "electron ."

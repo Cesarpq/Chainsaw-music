@@ -1,16 +1,16 @@
 @echo off
-title Aura Music
+title Chainsaw Music
 cd /d "%~dp0"
 
 rem Electron (npm). Installed on the first run.
 if not exist "node_modules\.bin\electron.cmd" (
   where npm >nul 2>nul
   if errorlevel 1 (
-    echo No se encontro Node.js. Instalalo desde https://nodejs.org y vuelve a abrir Aura Music.
+    echo No se encontro Node.js. Instalalo desde https://nodejs.org y vuelve a abrir Chainsaw Music.
     pause
     exit /b 1
   )
-  echo Instalando Aura Music por primera vez, espera un momento...
+  echo Instalando Chainsaw Music por primera vez, espera un momento...
   call npm install
   if errorlevel 1 (
     echo No se pudo instalar Electron.

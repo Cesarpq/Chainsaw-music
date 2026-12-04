@@ -1,4 +1,4 @@
-# Aura Music 🎵✨
+# Chainsaw Music 🎵✨
 
 Una aplicación de escritorio para reproducción de música personal y streaming de alta fidelidad, inspirada en lo mejor de **Apple Music** y **Spotify**, diseñada para ser **ultra rápida**, **sin ningún anuncio publicitario** y con un consumo de recursos mínimo.
 
@@ -15,7 +15,7 @@ Una aplicación de escritorio para reproducción de música personal y streaming
 - Resaltado dinámico y suave de la línea actual.
 - **Interactivo:** Haz clic en cualquier verso para saltar inmediatamente a ese segundo de la canción.
 
-### 3. Aura Visual Dinámica (Dynamic Ambient Mesh)
+### 3. Fondo Visual Dinámico (Dynamic Ambient Mesh)
 - Lienzo acelerado por hardware que extrae la paleta de colores de la portada del álbum actual.
 - Genera un fondo reactivo con gradientes fluidos y desenfoque acrílico, similar al efecto de Apple Music en macOS e iOS.
 - Visualizador de ondas de espectro integrado.
@@ -48,7 +48,7 @@ Una aplicación de escritorio para reproducción de música personal y streaming
 ### 7. Optimización Extrema
 - **Pre-fetch proactivo:** Mientras escuchas una canción, la siguiente en cola se resuelve en segundo plano para transición inmediata (0 segundos de espera).
 - **Caché en memoria:** Las resoluciones se guardan en memoria para reproducción instantánea.
-- **Persistencia local:** Favoritos, playlists, historial, estadísticas y ajustes se guardan en `%APPDATA%\aura-music\aura_library.json` (con una copia de la versión anterior en `aura_library.json.bak`). Las descargas están en `%APPDATA%\aura-music\downloads`.
+- **Persistencia local:** Favoritos, playlists, historial, estadísticas y ajustes se guardan en `%APPDATA%\chainsaw-music\chainsaw_library.json` (con una copia de la versión anterior en `chainsaw_library.json.bak`). Las descargas están en `%APPDATA%\chainsaw-music\downloads`.
 
 ### 8. Descubrir y Organizar
 - **Inicio dinámico** con recomendaciones de YouTube Music, géneros y estados de ánimo, y lo escuchado recientemente.
@@ -65,7 +65,7 @@ Una aplicación de escritorio para reproducción de música personal y streaming
 - **Node.js** (para Electron): https://nodejs.org
 - **Python 3** con las librerías de `requirements.txt` (para la música online). Sin ellas, solo funciona la música local.
 
-`iniciar-aura-music.bat` instala lo que falte la primera vez. Para hacerlo a mano:
+`iniciar-chainsaw-music.bat` instala lo que falte la primera vez. Para hacerlo a mano:
 
 ```powershell
 npm install
@@ -80,7 +80,7 @@ Si las canciones online dejan de sonar, normalmente es porque YouTube cambió al
 
 Puedes iniciarla de dos formas:
 
-1. **Doble clic:** Ejecuta el archivo `iniciar-aura-music.bat`.
+1. **Doble clic:** Ejecuta el archivo `iniciar-chainsaw-music.bat`.
 2. **Desde la terminal:**
    ```powershell
    cd "C:\Users\Cesar\.gemini\antigravity\scratch\aura-music"

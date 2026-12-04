@@ -1,20 +1,25 @@
 const { contextBridge, ipcRenderer } = require('electron');
 
-contextBridge.exposeInMainWorld('auraAPI', {
+// Subscribes to a main-process event and returns a function that unsubscribes.
+// The raw IPC event is never passed to the page.
+function subscribe(channel, callback) {
+  if (typeof callback !== 'function') return () => {};
+  const listener = (event, value) => callback(value);
+  ipcRenderer.on(channel, listener);
+  return () => ipcRenderer.removeListener(channel, listener);
+}
+
+contextBridge.exposeInMainWorld('chainsawAPI', {
   // Window controls
   minimize: () => ipcRenderer.invoke('window-minimize'),
   maximize: () => ipcRenderer.invoke('window-maximize'),
   close: () => ipcRenderer.invoke('window-close'),
   isMaximized: () => ipcRenderer.invoke('window-is-maximized'),
-  onWindowStateChange: (callback) => {
-    ipcRenderer.on('window-state-changed', (event, isMaximized) => callback(isMaximized));
-  },
+  onWindowStateChange: (callback) => subscribe('window-state-changed', callback),
 
   // Python resolver health
   getResolverError: () => ipcRenderer.invoke('get-resolver-error'),
-  onResolverError: (callback) => {
-    ipcRenderer.on('resolver-error', (event, message) => callback(message));
-  },
+  onResolverError: (callback) => subscribe('resolver-error', callback),
 
   // Online Streaming, Official Music & Search
   searchOnline: (query) => ipcRenderer.invoke('search-online', query),
@@ -46,9 +51,7 @@ contextBridge.exposeInMainWorld('auraAPI', {
 
   // Tray, mini player and full screen
   updatePlayerState: (state) => ipcRenderer.send('player-state', state),
-  onPlayerCommand: (callback) => {
-    ipcRenderer.on('player-command', (event, command) => callback(command));
-  },
+  onPlayerCommand: (callback) => subscribe('player-command', callback),
   setMiniMode: (enabled) => ipcRenderer.invoke('set-mini-mode', enabled),
   toggleFullscreen: (enabled) => ipcRenderer.invoke('toggle-fullscreen', enabled),
   resolveStream: (videoId) => ipcRenderer.invoke('resolve-stream', videoId),

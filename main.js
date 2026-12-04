@@ -73,10 +73,10 @@ const isVideoId = (id) => typeof id === 'string' && /^[A-Za-z0-9_-]{11}$/.test(i
 // Allow autoplay without requiring user gesture (critical for seamless track transitions)
 app.commandLine.appendSwitch('autoplay-policy', 'no-user-gesture-required');
 
-// aura-media:// serves audio to the renderer with CORS headers, so Web Audio
+// chainsaw-media:// serves audio to the renderer with CORS headers, so Web Audio
 // (EQ, visualizer, normalization) works without disabling webSecurity
 protocol.registerSchemesAsPrivileged([{
-  scheme: 'aura-media',
+  scheme: 'chainsaw-media',
   privileges: { standard: true, secure: true, supportFetchAPI: true, corsEnabled: true, stream: true }
 }]);
 
@@ -214,7 +214,7 @@ async function serveCover(target) {
 function routeCoversThroughCache(ses) {
   ses.webRequest.onBeforeRequest({ urls: COVER_URL_PATTERNS }, (details, callback) => {
     if (details.resourceType === 'image' && details.webContentsId) {
-      callback({ redirectURL: `aura-media://cover/?u=${encodeURIComponent(details.url)}` });
+      callback({ redirectURL: `chainsaw-media://cover/?u=${encodeURIComponent(details.url)}` });
       return;
     }
     callback({});
@@ -243,7 +243,7 @@ async function trimCoverCache() {
 }
 
 function registerMediaProtocol() {
-  protocol.handle('aura-media', async (request) => {
+  protocol.handle('chainsaw-media', async (request) => {
     try {
       const url = new URL(request.url);
       if (url.hostname === 'local') {
@@ -257,7 +257,7 @@ function registerMediaProtocol() {
       }
       return new Response('Not found', { status: 404, headers: CORS_HEADERS });
     } catch (err) {
-      console.error('aura-media error:', err.message);
+      console.error('chainsaw-media error:', err.message);
       return new Response('Error', { status: 500, headers: CORS_HEADERS });
     }
   });
@@ -267,14 +267,124 @@ let mainWindow = null;
 let streamResolverProcess = null;
 let resolverError = null; // last startup problem, for the renderer to show
 const streamCache = new Map(); // videoId -> { url, expiresAt }
+const STREAM_CACHE_TTL_MS = 45 * 60 * 1000;
+const inFlightResolves = new Map(); // videoId -> Promise of the resolution already running
 let requestId = 0;
+
+// Stores a resolved stream and drops entries that have expired, so the cache doesn't
+// grow for the whole session
+function cacheStream(videoId, data) {
+  const now = Date.now();
+  for (const [id, entry] of streamCache) {
+    if (entry.expiresAt <= now) streamCache.delete(id);
+  }
+  streamCache.set(videoId, { ...data, expiresAt: now + STREAM_CACHE_TTL_MS });
+}
+
+function getCachedStream(videoId) {
+  const cached = streamCache.get(videoId);
+  if (!cached) return null;
+  if (cached.expiresAt > Date.now()) return cached;
+  streamCache.delete(videoId);
+  return null;
+}
+
+// A prefetch and a play request for the same song share one extraction instead of
+// running yt-dlp twice
+function resolveStream(videoId) {
+  const running = inFlightResolves.get(videoId);
+  if (running) return running;
+  const promise = resolveWithDaemon(videoId).finally(() => inFlightResolves.delete(videoId));
+  inFlightResolves.set(videoId, promise);
+  return promise;
+}
 const pendingRequests = new Map();
 
 // Path for persistent user data & offline downloads
 const userDataPath = app.getPath('userData');
-const libraryDataFile = path.join(userDataPath, 'aura_library.json');
+const libraryDataFile = path.join(userDataPath, 'chainsaw_library.json');
 const libraryBackupFile = libraryDataFile + '.bak';
 const downloadsPath = path.join(userDataPath, 'downloads');
+
+// ── Migration from the app's former name (Aura Music) ───────────
+// The data folder follows package.json's name, so it moved from %APPDATA%\aura-music
+// to %APPDATA%\chainsaw-music. On the first start the library, downloads and covers
+// are moved over and every path stored in the library is rewritten. The old folder
+// keeps only Chromium's caches and the old library renamed to .migrated.
+const LEGACY_USER_DATA = path.join(app.getPath('appData'), 'aura-music');
+const LEGACY_LIBRARY = path.join(LEGACY_USER_DATA, 'aura_library.json');
+
+function moveLegacyItem(from, to) {
+  if (!fs.existsSync(from)) return;
+  if (fs.existsSync(to)) {
+    // Only an empty placeholder may be replaced; real data in the new place wins
+    if (!fs.statSync(to).isDirectory() || fs.readdirSync(to).length > 0) return;
+    fs.rmdirSync(to);
+  }
+  try {
+    fs.renameSync(from, to);
+  } catch (err) {
+    // Renaming fails if something holds a file open: copy instead and keep the original
+    fs.cpSync(from, to, { recursive: true, errorOnExist: false });
+  }
+}
+
+// Replaces the old data folder at the start of any stored path or file:// URL
+function rewriteLegacyPaths(value, pairs) {
+  if (typeof value === 'string') {
+    for (const [from, to] of pairs) {
+      const next = value.charAt(from.length);
+      if (value.toLowerCase().startsWith(from.toLowerCase()) && (next === '' || /[\\/?#]/.test(next))) {
+        return to + value.slice(from.length);
+      }
+    }
+    return value;
+  }
+  if (Array.isArray(value)) return value.map(v => rewriteLegacyPaths(v, pairs));
+  if (value && typeof value === 'object') {
+    // In place: JSON.parse makes '__proto__' an own property, which plain assignment keeps
+    for (const key of Object.keys(value)) value[key] = rewriteLegacyPaths(value[key], pairs);
+  }
+  return value;
+}
+
+function migrateLegacyUserData() {
+  try {
+    if (normalizePath(LEGACY_USER_DATA) === normalizePath(userDataPath)) return;
+    if (fs.existsSync(libraryDataFile) || !fs.existsSync(LEGACY_LIBRARY)) return;
+    fs.mkdirSync(userDataPath, { recursive: true });
+
+    for (const dir of ['downloads', 'covers', 'cover-cache']) {
+      moveLegacyItem(path.join(LEGACY_USER_DATA, dir), path.join(userDataPath, dir));
+    }
+
+    const pairs = [
+      [LEGACY_USER_DATA, userDataPath],
+      [pathToFileURL(LEGACY_USER_DATA).href, pathToFileURL(userDataPath).href]
+    ];
+    const migrateLibrary = (from, to) => {
+      if (!fs.existsSync(from)) return false;
+      try {
+        const data = JSON.parse(fs.readFileSync(from, 'utf8').replace(/^﻿/, ''));
+        fs.writeFileSync(to, JSON.stringify(rewriteLegacyPaths(data, pairs), null, 2), 'utf8');
+        return true;
+      } catch (err) {
+        console.error('Could not migrate library file:', from, err.message);
+        return false;
+      }
+    };
+    migrateLibrary(`${LEGACY_LIBRARY}.bak`, libraryBackupFile);
+    if (migrateLibrary(LEGACY_LIBRARY, libraryDataFile)) {
+      fs.renameSync(LEGACY_LIBRARY, `${LEGACY_LIBRARY}.migrated`);
+    } else if (fs.existsSync(libraryBackupFile)) {
+      // The current library was unreadable: its backup becomes the library
+      fs.copyFileSync(libraryBackupFile, libraryDataFile);
+    }
+    console.log('Library migrated from', LEGACY_USER_DATA);
+  } catch (err) {
+    console.error('Library migration failed:', err);
+  }
+}
 
 // Only one instance: a second launch focuses the existing window instead of
 // starting another resolver and writing the same library file
@@ -364,13 +474,7 @@ function startResolverDaemon() {
             if (parsed.result && !parsed.result.error) {
               if (parsed.result.path && !parsed.result.filePath) parsed.result.filePath = parsed.result.path;
               if (parsed.result.filePath && !parsed.result.path) parsed.result.path = parsed.result.filePath;
-              if (parsed.result.url) {
-                // Cache stream URL for 45 minutes
-                streamCache.set(req.videoId, {
-                  ...parsed.result,
-                  expiresAt: Date.now() + 45 * 60 * 1000
-                });
-              }
+              if (parsed.result.url && req.videoId) cacheStream(req.videoId, parsed.result);
               req.resolve(parsed.result);
             } else {
               req.reject(new Error(parsed.result?.error || 'Operación fallida'));
@@ -464,10 +568,7 @@ function resolveWithOneShot(videoId) {
         }
         const data = JSON.parse(jsonLines[jsonLines.length - 1]);
         if (data && data.url) {
-          streamCache.set(videoId, {
-            ...data,
-            expiresAt: Date.now() + 45 * 60 * 1000
-          });
+          cacheStream(videoId, data);
           resolve(data);
         } else {
           reject(new Error(data?.error || 'Failed to extract stream'));
@@ -680,6 +781,7 @@ app.whenReady().then(() => {
   // The window is frameless and has its own controls; without the default menu the
   // DevTools and reload shortcuts are gone too
   Menu.setApplicationMenu(null);
+  migrateLegacyUserData();
   ensureStorage();
   cleanPartialDownloads();
   trimCoverCache();
@@ -736,7 +838,7 @@ const menuText = (text) => String(text || '').replace(/&/g, '&&');
 function updateTray() {
   if (!tray) return;
   const { title, artist, isPlaying } = trayState;
-  const nowPlaying = title ? `${title}${artist ? ' — ' + artist : ''}` : 'Aura Music';
+  const nowPlaying = title ? `${title}${artist ? ' — ' + artist : ''}` : 'Chainsaw Music';
   tray.setToolTip(nowPlaying.slice(0, 120)); // Windows limits tooltips to 127 characters
   tray.setContextMenu(Menu.buildFromTemplate([
     { label: menuText(nowPlaying.slice(0, 60)), enabled: false },
@@ -745,7 +847,7 @@ function updateTray() {
     { label: 'Siguiente', click: () => sendPlayerCommand('next') },
     { label: 'Anterior', click: () => sendPlayerCommand('prev') },
     { type: 'separator' },
-    { label: 'Mostrar Aura Music', click: showMainWindow },
+    { label: 'Mostrar Chainsaw Music', click: showMainWindow },
     { label: 'Mini reproductor', type: 'checkbox', checked: miniMode, click: () => sendPlayerCommand('mini') },
     { type: 'separator' },
     { label: 'Salir', click: () => app.quit() }
@@ -839,11 +941,11 @@ handleIpc('export-library', async (event, library) => {
   const date = new Date().toISOString().slice(0, 10);
   const result = await dialog.showSaveDialog(mainWindow, {
     title: 'Exportar biblioteca',
-    defaultPath: path.join(app.getPath('documents'), `aura-music-biblioteca-${date}.json`),
-    filters: [{ name: 'Biblioteca de Aura Music', extensions: ['json'] }]
+    defaultPath: path.join(app.getPath('documents'), `chainsaw-music-biblioteca-${date}.json`),
+    filters: [{ name: 'Biblioteca de Chainsaw Music', extensions: ['json'] }]
   });
   if (result.canceled || !result.filePath) return null;
-  const file = { app: 'aura-music', version: 1, exportedAt: new Date().toISOString(), library };
+  const file = { app: 'chainsaw-music', version: 1, exportedAt: new Date().toISOString(), library };
   await fs.promises.writeFile(result.filePath, JSON.stringify(file, null, 2), 'utf8');
   return result.filePath;
 });
@@ -853,7 +955,7 @@ handleIpc('import-library', async () => {
   const result = await dialog.showOpenDialog(mainWindow, {
     title: 'Importar biblioteca',
     properties: ['openFile'],
-    filters: [{ name: 'Biblioteca de Aura Music', extensions: ['json'] }]
+    filters: [{ name: 'Biblioteca de Chainsaw Music', extensions: ['json'] }]
   });
   if (result.canceled || !result.filePaths[0]) return null;
   const stats = await fs.promises.stat(result.filePaths[0]);
@@ -862,10 +964,10 @@ handleIpc('import-library', async () => {
   try {
     parsed = JSON.parse((await fs.promises.readFile(result.filePaths[0], 'utf8')).replace(/^﻿/, ''));
   } catch (e) {
-    throw new Error('El archivo está dañado o no es una biblioteca de Aura Music');
+    throw new Error('El archivo está dañado o no es una biblioteca de Chainsaw Music');
   }
   const library = parsed && typeof parsed === 'object' && parsed.library ? parsed.library : parsed;
-  if (!library || typeof library !== 'object' || Array.isArray(library)) throw new Error('No es una biblioteca de Aura Music');
+  if (!library || typeof library !== 'object' || Array.isArray(library)) throw new Error('No es una biblioteca de Chainsaw Music');
   return library;
 });
 
@@ -1366,53 +1468,85 @@ function oneShotCall(payload) {
 }
 
 const BROWSE_ACTIONS = new Set(['artist', 'radio', 'home', 'moods', 'mood_playlists', 'playlist', 'suggestions']);
+const SEARCH_FILTERS = new Set(['songs', 'albums', 'artists']);
+const MAX_QUERY_LENGTH = 300;
+
+// YouTube Music browse/playlist IDs and mood tokens are opaque and their format may
+// change, so no character list is enforced: they travel as JSON values to ytmusicapi
+// (never to a shell or to yt-dlp). Only what can't be an ID is refused: non-strings,
+// empty or very long values, whitespace/control characters, and a leading '-' (the
+// one-shot fallback passes the ID as a command-line argument).
+const isOpaqueId = (id) => typeof id === 'string' && id.length > 0 && id.length <= 512 &&
+  !/[\s\u0000-\u001f\u007f]/.test(id) && !id.startsWith('-');
+const isBrowseId = isOpaqueId;
+const isOpaqueParam = isOpaqueId;
+
+function cleanQuery(query) {
+  return typeof query === 'string' ? query.trim().slice(0, MAX_QUERY_LENGTH) : '';
+}
+
+// Only the fields each action uses reach Python, and each is checked
+function browseParams(action, params) {
+  const p = params && typeof params === 'object' ? params : {};
+  switch (action) {
+    case 'radio':
+      if (!isVideoId(p.videoId)) throw new Error('Identificador de canción no válido');
+      return { videoId: p.videoId };
+    case 'artist':
+      if (!isBrowseId(p.browseId)) throw new Error('Identificador de artista no válido');
+      return { browseId: p.browseId };
+    case 'playlist':
+      if (!isBrowseId(p.playlistId)) throw new Error('Identificador de playlist no válido');
+      return { playlistId: p.playlistId };
+    case 'mood_playlists':
+      if (!isOpaqueParam(p.params)) throw new Error('Categoría no válida');
+      return { params: p.params };
+    case 'suggestions':
+      return { query: cleanQuery(p.query) };
+    default: // home, moods
+      return {};
+  }
+}
 
 handleIpc('music-api', async (event, action, params) => {
   if (!BROWSE_ACTIONS.has(action)) throw new Error(`Acción no permitida: ${action}`);
-  if (action === 'radio' && !isVideoId(params && params.videoId)) throw new Error('Identificador de canción no válido');
-  return daemonCall(action, params || {});
+  return daemonCall(action, browseParams(action, params));
 });
 
 // IPC Search Official Music, Albums & Artists
-handleIpc('search-music', async (event, { query, filter }) => {
-  if (!query || !query.trim()) return { [filter || 'songs']: [] };
+handleIpc('search-music', async (event, request) => {
+  const filter = SEARCH_FILTERS.has(request && request.filter) ? request.filter : 'songs';
+  const query = cleanQuery(request && request.query);
+  if (!query) return { [filter]: [] };
   try {
-    const res = await searchMusicWithDaemon(query.trim(), filter || 'songs');
-    return res;
+    return await searchMusicWithDaemon(query, filter);
   } catch (e) {
-    return { [filter || 'songs']: [], error: e.message };
+    return { [filter]: [], error: e.message };
   }
 });
 
 handleIpc('get-album', async (event, browseId) => {
+  if (!isBrowseId(browseId)) throw new Error('Identificador de álbum no válido');
   return await getAlbumWithDaemon(browseId);
 });
 
 // IPC Online Search fallback
 handleIpc('search-online', async (event, query) => {
-  return await searchMusicWithDaemon(query.trim(), 'songs');
+  const clean = cleanQuery(query);
+  if (!clean) return { songs: [] };
+  return await searchMusicWithDaemon(clean, 'songs');
 });
 
 // IPC Stream URL Resolution
 handleIpc('resolve-stream', async (event, videoId) => {
   if (!isVideoId(videoId)) throw new Error('Identificador de canción no válido');
-
-  const cached = streamCache.get(videoId);
-  if (cached && cached.expiresAt > Date.now()) {
-    return cached;
-  }
-
-  return await resolveWithDaemon(videoId);
+  return getCachedStream(videoId) || await resolveStream(videoId);
 });
 
 // IPC Pre-cache upcoming song in queue
 handleIpc('prefetch-stream', async (event, videoId) => {
-  if (!isVideoId(videoId)) return;
-  const cached = streamCache.get(videoId);
-  if (cached && cached.expiresAt > Date.now()) return;
-  try {
-    resolveWithDaemon(videoId).catch(() => {});
-  } catch (e) {}
+  if (!isVideoId(videoId) || getCachedStream(videoId)) return;
+  resolveStream(videoId).catch(() => {});
 });
 
 // IPC Offline Downloads

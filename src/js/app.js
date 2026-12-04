@@ -1,5 +1,5 @@
 /**
- * Aura Music - Main Application Controller
+ * Chainsaw Music - Main Application Controller
  * High-performance orchestrator for streaming, offline downloads, local library, playlists, and UI.
  */
 
@@ -15,7 +15,7 @@ document.addEventListener('error', (e) => {
   }
 }, true);
 
-class AuraApp {
+class ChainsawApp {
   constructor() {
     this.audio = new AudioEngine();
     this.lyrics = null;
@@ -180,8 +180,8 @@ class AuraApp {
     this._loadHome(); // not awaited: the recommendations arrive while the app is usable
 
     // A startup problem may have happened before this page was listening
-    window.auraAPI?.onResolverError((message) => this._showToast(message));
-    const resolverError = await window.auraAPI?.getResolverError();
+    window.chainsawAPI?.onResolverError((message) => this._showToast(message));
+    const resolverError = await window.chainsawAPI?.getResolverError();
     if (resolverError) this._showToast(resolverError);
   }
 
@@ -202,13 +202,13 @@ class AuraApp {
 
   _setupWindowControls() {
     document.getElementById('btnWinMinimize')?.addEventListener('click', () => {
-      window.auraAPI?.minimize();
+      window.chainsawAPI?.minimize();
     });
     document.getElementById('btnWinMaximize')?.addEventListener('click', () => {
-      window.auraAPI?.maximize();
+      window.chainsawAPI?.maximize();
     });
     document.getElementById('btnWinClose')?.addEventListener('click', () => {
-      window.auraAPI?.close();
+      window.chainsawAPI?.close();
     });
   }
 
@@ -247,7 +247,7 @@ class AuraApp {
     });
 
     document.getElementById('btnOpenDownloadsFolder')?.addEventListener('click', () => {
-      window.auraAPI?.openDownloadsFolder();
+      window.chainsawAPI?.openDownloadsFolder();
     });
 
     document.getElementById('btnPlayCurrentPlaylist')?.addEventListener('click', () => {
@@ -435,7 +435,7 @@ class AuraApp {
 
     this._suggestTimer = setTimeout(async () => {
       try {
-        const res = await window.auraAPI.getSuggestions(query);
+        const res = await window.chainsawAPI.getSuggestions(query);
         if (reqId !== this._suggestReq) return;
         const seen = new Set(fromHistory.map(i => i.value.toLowerCase()));
         const online = (res?.suggestions || [])
@@ -530,7 +530,7 @@ class AuraApp {
     }
 
     try {
-      const res = await window.auraAPI?.searchMusic(query, filter);
+      const res = await window.chainsawAPI?.searchMusic(query, filter);
       if (searchId !== this._searchReq) return;
       if (filter === 'albums') {
         const albums = res?.albums || [];
@@ -642,7 +642,7 @@ class AuraApp {
     this._showCollectionLoading('Álbum Oficial de Estudio', 'Cargando álbum...');
 
     try {
-      const albumData = await this._cachedBrowse(`album:${browseId}`, () => window.auraAPI?.getAlbum(browseId));
+      const albumData = await this._cachedBrowse(`album:${browseId}`, () => window.chainsawAPI?.getAlbum(browseId));
       if (albumId !== this._albumReq) return;
       if (albumData && albumData.tracks) {
         this._showCollection({
@@ -671,7 +671,7 @@ class AuraApp {
     this._showCollectionLoading('Playlist de YouTube Music', 'Cargando playlist...');
 
     try {
-      const res = await this._cachedBrowse(`playlist:${playlistId}`, () => window.auraAPI.getPlaylist(playlistId));
+      const res = await this._cachedBrowse(`playlist:${playlistId}`, () => window.chainsawAPI.getPlaylist(playlistId));
       if (albumId !== this._albumReq) return;
       const pl = res.playlist;
       this._showCollection({
@@ -745,7 +745,7 @@ class AuraApp {
     }
     const name = this.cleanArtistName(song.artist, song.title).split(',')[0].trim();
     try {
-      const res = await window.auraAPI?.searchMusic(name, 'artists');
+      const res = await window.chainsawAPI?.searchMusic(name, 'artists');
       const first = res?.artists?.[0];
       if (first) {
         this.openArtist(first.browseId);
@@ -771,7 +771,7 @@ class AuraApp {
     document.getElementById('artistSinglesRow').innerHTML = '';
 
     try {
-      const res = await this._cachedBrowse(`artist:${browseId}`, () => window.auraAPI.getArtist(browseId));
+      const res = await this._cachedBrowse(`artist:${browseId}`, () => window.chainsawAPI.getArtist(browseId));
       if (reqId !== this._artistReq) return;
       const artist = res.artist;
       this.currentArtist = artist;
@@ -871,7 +871,7 @@ class AuraApp {
     this._renderHomeRecent();
     const shelvesEl = document.getElementById('homeShelves');
     try {
-      const res = await window.auraAPI.getHome();
+      const res = await window.chainsawAPI.getHome();
       const shelves = (res?.shelves || []).filter(sh => sh.items.length > 0);
       if (shelves.length === 0) throw new Error('Sin recomendaciones');
       this.homeShelves = shelves;
@@ -895,7 +895,7 @@ class AuraApp {
   async _loadMoods() {
     const section = document.getElementById('homeMoodsSection');
     try {
-      const res = await this._cachedBrowse('moods', () => window.auraAPI.getMoods());
+      const res = await this._cachedBrowse('moods', () => window.chainsawAPI.getMoods());
       const categories = res?.categories || [];
       if (categories.length === 0) throw new Error('Sin categorías');
       const container = document.getElementById('homeMoods');
@@ -930,7 +930,7 @@ class AuraApp {
     grid.innerHTML = `<div style="grid-column: 1 / -1; text-align: center; padding: 40px;"><div class="spinner" style="margin: 0 auto 10px;"></div>Cargando...</div>`;
 
     try {
-      const res = await this._cachedBrowse(`mood:${mood.params}`, () => window.auraAPI.getMoodPlaylists(mood.params));
+      const res = await this._cachedBrowse(`mood:${mood.params}`, () => window.chainsawAPI.getMoodPlaylists(mood.params));
       if (searchId !== this._searchReq) return;
       const playlists = (res?.playlists || []).map(p => ({ ...p, kind: 'playlist' }));
       subEl.textContent = `${playlists.length} playlists`;
@@ -1107,7 +1107,7 @@ class AuraApp {
 
     let ok = false;
     try {
-      const res = await window.auraAPI?.downloadSong(song);
+      const res = await window.chainsawAPI?.downloadSong(song);
       const dlPath = res ? (res.path || res.filePath) : null;
       if (res && dlPath) {
         const downloadedRecord = {
@@ -1194,7 +1194,7 @@ class AuraApp {
 
     // Keep the entry if the file stays on disk: it would come back on the next start
     if (song.path) {
-      const deleted = await window.auraAPI?.deleteDownloadedSong(song.path);
+      const deleted = await window.chainsawAPI?.deleteDownloadedSong(song.path);
       if (!deleted) {
         this._showToast(`No se pudo borrar "${song.title}": el archivo puede estar en uso`);
         return;
@@ -1531,7 +1531,7 @@ class AuraApp {
     const coverUrl = song.cover || song.thumbnail || 'assets/default-cover.svg';
     const id = song.id || song.videoId;
 
-    if (titleEl) titleEl.textContent = song.title || 'Aura Music';
+    if (titleEl) titleEl.textContent = song.title || 'Chainsaw Music';
     if (artistEl) {
       artistEl.textContent = cleanArtist;
       artistEl.classList.toggle('artist-link', this._canOpenArtist(song));
@@ -1829,7 +1829,7 @@ class AuraApp {
 
   async toggleNowPlayingFullscreen(enabled = !this._npFullscreen) {
     if (enabled) this.toggleLyrics(true);
-    this._npFullscreen = await window.auraAPI.toggleFullscreen(enabled);
+    this._npFullscreen = await window.chainsawAPI.toggleFullscreen(enabled);
     document.body.classList.toggle('np-fullscreen', this._npFullscreen);
   }
 
@@ -1849,7 +1849,7 @@ class AuraApp {
   //  System tray and mini player
   // ════════════════════════════════════════════════════════════════
   _setupTrayAndMini() {
-    window.auraAPI?.onPlayerCommand((command) => {
+    window.chainsawAPI?.onPlayerCommand((command) => {
       if (command === 'toggle') this.togglePlayback();
       else if (command === 'next') this.playNext();
       else if (command === 'prev') this.playPrevious();
@@ -1868,7 +1868,7 @@ class AuraApp {
       document.querySelectorAll('.modal-overlay').forEach(m => m.classList.remove('active'));
       this._closeSongMenu();
     }
-    this._miniMode = await window.auraAPI.setMiniMode(enable);
+    this._miniMode = await window.chainsawAPI.setMiniMode(enable);
     document.body.classList.toggle('mini-mode', this._miniMode);
     const btn = document.getElementById('btnMiniPlayer');
     if (btn) btn.title = this._miniMode ? 'Volver a la ventana completa' : 'Mini reproductor';
@@ -1876,7 +1876,7 @@ class AuraApp {
 
   _syncTray() {
     const track = this.audio.currentTrack;
-    window.auraAPI?.updatePlayerState({
+    window.chainsawAPI?.updatePlayerState({
       title: track?.title || '',
       artist: track ? this.cleanArtistName(track.artist, track.title) : '',
       isPlaying: this.audio.isPlaying
@@ -2078,7 +2078,7 @@ class AuraApp {
   async _renderSettings() {
     const el = document.getElementById('ytdlpVersion');
     if (!el || this._updatingYtDlp) return;
-    const version = await window.auraAPI.getYtDlpVersion().catch(() => null);
+    const version = await window.chainsawAPI.getYtDlpVersion().catch(() => null);
     el.textContent = version ? `Versión instalada: ${version}` : 'No se encontró yt-dlp: la música online no funcionará hasta instalarlo';
   }
 
@@ -2090,7 +2090,7 @@ class AuraApp {
     btn.disabled = true;
     label.textContent = 'Actualizando... (puede tardar un minuto)';
     try {
-      const res = await window.auraAPI.updateYtDlp();
+      const res = await window.chainsawAPI.updateYtDlp();
       el.textContent = `Versión instalada: ${res.after || 'desconocida'}`;
       this._showToast(res.updated
         ? `yt-dlp actualizado de ${res.before} a ${res.after}`
@@ -2117,7 +2117,7 @@ class AuraApp {
     this._flushListening();
     const { favorites, playlists, history, searchHistory, stats, settings } = this.userData;
     try {
-      const file = await window.auraAPI.exportLibrary({ favorites, playlists, history, searchHistory, stats, settings });
+      const file = await window.chainsawAPI.exportLibrary({ favorites, playlists, history, searchHistory, stats, settings });
       if (file) this._showToast(`Biblioteca exportada a ${file}`);
     } catch (e) {
       this._showToast(`No se pudo exportar: ${e.message}`);
@@ -2127,7 +2127,7 @@ class AuraApp {
   async importLibrary() {
     let incoming;
     try {
-      incoming = await window.auraAPI.importLibrary();
+      incoming = await window.chainsawAPI.importLibrary();
     } catch (e) {
       this._showToast(`No se pudo importar: ${e.message.replace(/^Error invoking remote method '[^']+': (Error: )?/, '')}`);
       return;
@@ -2208,22 +2208,32 @@ class AuraApp {
 
     if (incoming.stats && typeof incoming.stats === 'object') {
       const stats = this._stats();
-      Object.entries(incoming.stats.months || {}).forEach(([month, bucket]) => {
+      // Keys come from the file: '__proto__' and similar must not replace an object's
+      // prototype, and only own properties count as "already present"
+      const UNSAFE_KEYS = new Set(['__proto__', 'constructor', 'prototype']);
+      const entriesOf = (obj) => (obj && typeof obj === 'object' && !Array.isArray(obj) ? Object.entries(obj) : [])
+        .filter(([k]) => !UNSAFE_KEYS.has(k));
+      const has = (obj, k) => Object.prototype.hasOwnProperty.call(obj, k);
+
+      entriesOf(incoming.stats.months).forEach(([month, bucket]) => {
         if (!/^\d{4}-\d{2}$/.test(month) || !bucket || typeof bucket !== 'object') return;
-        const target = stats.months[month] || (stats.months[month] = { seconds: 0, plays: {}, artists: {} });
+        const target = has(stats.months, month) ? stats.months[month] : (stats.months[month] = { seconds: 0, plays: {}, artists: {} });
         target.seconds = Math.max(target.seconds || 0, Number(bucket.seconds) || 0);
         ['plays', 'artists'].forEach(field => {
-          Object.entries(bucket[field] || {}).forEach(([k, n]) => {
-            target[field][k] = Math.max(target[field][k] || 0, Number(n) || 0);
+          if (!target[field] || typeof target[field] !== 'object') target[field] = {};
+          entriesOf(bucket[field]).forEach(([k, n]) => {
+            target[field][k] = Math.max((has(target[field], k) && Number(target[field][k])) || 0, Number(n) || 0);
           });
         });
       });
-      Object.entries(incoming.stats.songs || {}).forEach(([k, s]) => {
+      entriesOf(incoming.stats.songs).forEach(([k, s]) => {
         const [clean] = songsOf([s]);
-        if (!stats.songs[k] && clean) stats.songs[k] = clean;
+        if (!has(stats.songs, k) && clean) stats.songs[k] = clean;
       });
-      Object.entries(incoming.stats.artists || {}).forEach(([k, a]) => {
-        if (!stats.artists[k] && a && typeof a.name === 'string') stats.artists[k] = a;
+      entriesOf(incoming.stats.artists).forEach(([k, a]) => {
+        if (!has(stats.artists, k) && a && typeof a === 'object' && typeof a.name === 'string') {
+          stats.artists[k] = { ...a };
+        }
       });
     }
     return summary;
@@ -2383,11 +2393,13 @@ class AuraApp {
       return;
     }
     const playable = this._withDownload(song);
-    if (this.audio.crossfadeSeconds > 0) {
+    // The Android engine always pre-loads the next song (preloadsNext): its native player
+    // then starts it by itself, with no gap, even while the app is in the background
+    if (this.audio.crossfadeSeconds > 0 || this.audio.preloadsNext) {
       this.audio.prepareCrossfadeNext(playable).catch(() => {}); // also resolves the stream
     } else {
       this.audio.prepareCrossfadeNext(null).catch(() => {});
-      if (!playable.isLocal && playable.videoId) window.auraAPI?.prefetchStream(playable.videoId);
+      if (!playable.isLocal && playable.videoId) window.chainsawAPI?.prefetchStream(playable.videoId);
     }
   }
 
@@ -2472,6 +2484,7 @@ class AuraApp {
   }
 
   togglePlayback() {
+    if (!this.audio.currentTrack) return; // nothing chosen yet
     // At startup the last track is only displayed, not loaded: load it on first play
     const loaded = this.audio.activeDeck.audio.getAttribute('src');
     if (!this.audio.isPlaying && !loaded && this.audio.currentTrack) {
@@ -2671,7 +2684,7 @@ class AuraApp {
     this._radioSeedId = seed.videoId;
     this._radioRequest = (async () => {
       try {
-        const res = await window.auraAPI.getRadio(seed.videoId);
+        const res = await window.chainsawAPI.getRadio(seed.videoId);
         const known = new Set([...this.queue, ...(this.userData.history || []).slice(0, 25)].map(s => s.id || s.videoId));
         const fresh = (res?.songs || []).filter(s => !known.has(s.id)).slice(0, 20);
         fresh.forEach(s => this._radioItems.add(s));
@@ -2847,14 +2860,14 @@ class AuraApp {
 
   async handleSelectFolder() {
     try {
-      const folderPath = await window.auraAPI?.selectFolderDialog();
+      const folderPath = await window.chainsawAPI?.selectFolderDialog();
       if (!folderPath) return;
 
       this.navigateTo('local');
       const summaryText = document.getElementById('localSummaryText');
       if (summaryText) summaryText.textContent = `Escaneando carpeta: ${folderPath}...`;
 
-      const songs = await window.auraAPI?.scanFolder(folderPath);
+      const songs = await window.chainsawAPI?.scanFolder(folderPath);
       if (songs && songs.length > 0) {
         const existingPaths = new Set(this.localLibrary.map(s => s.path));
         const newSongs = songs.filter(s => !existingPaths.has(s.path));
@@ -3326,7 +3339,7 @@ class AuraApp {
 
   async _pickPlaylistCover(pl) {
     try {
-      const url = await window.auraAPI.pickPlaylistCover(pl.id);
+      const url = await window.chainsawAPI.pickPlaylistCover(pl.id);
       if (!url) return;
       pl.cover = url;
       this._saveUserData();
@@ -3338,7 +3351,7 @@ class AuraApp {
 
   async _clearPlaylistCover(pl) {
     pl.cover = null;
-    await window.auraAPI.removePlaylistCover(pl.id).catch(() => {});
+    await window.chainsawAPI.removePlaylistCover(pl.id).catch(() => {});
     this._saveUserData();
     this._renderPlaylistView(pl.id);
   }
@@ -3451,7 +3464,7 @@ class AuraApp {
     const status = document.getElementById('importStatus');
     status.textContent = 'Leyendo la playlist...';
     try {
-      const source = await window.auraAPI.readExternalPlaylist(link);
+      const source = await window.chainsawAPI.readExternalPlaylist(link);
       await this._importExternalTracks(source);
     } catch (e) {
       status.textContent = this._ipcErrorText(e);
@@ -3464,7 +3477,7 @@ class AuraApp {
     const status = document.getElementById('importStatus');
     this._setImportBusy(true);
     try {
-      const source = await window.auraAPI.readPlaylistFile();
+      const source = await window.chainsawAPI.readPlaylistFile();
       if (source) await this._importExternalTracks(source);
     } catch (e) {
       status.textContent = this._ipcErrorText(e);
@@ -3489,7 +3502,7 @@ class AuraApp {
     this._setImportBusy(true);
     status.textContent = 'Leyendo la playlist...';
     try {
-      const res = await window.auraAPI.getPlaylist(playlistId);
+      const res = await window.chainsawAPI.getPlaylist(playlistId);
       const remote = res.playlist;
       if (!remote.tracks.length) throw new Error('La playlist está vacía');
       const pl = this._createPlaylist({
@@ -3574,7 +3587,7 @@ class AuraApp {
 
   async _matchTrack(track) {
     const query = `${track.title} ${track.artist || ''}`.trim();
-    const res = await window.auraAPI.searchMusic(query, 'songs');
+    const res = await window.chainsawAPI.searchMusic(query, 'songs');
     let best = null;
     let bestScore = 0;
     for (const candidate of (res?.songs || []).slice(0, 6)) {
@@ -3620,7 +3633,7 @@ class AuraApp {
     if (!this.selectedPlaylistId) return;
     const pl = this.userData.playlists.find(p => p.id === this.selectedPlaylistId);
     if (!pl || !confirm(`¿Eliminar la playlist "${pl.name}"? Las canciones no se borran.`)) return;
-    window.auraAPI.removePlaylistCover(pl.id).catch(() => {});
+    window.chainsawAPI.removePlaylistCover(pl.id).catch(() => {});
     this.userData.playlists = this.userData.playlists.filter(p => p.id !== this.selectedPlaylistId);
     this._saveUserData();
     this._renderPlaylistsSidebar();
@@ -3704,7 +3717,7 @@ class AuraApp {
 
   async _loadUserData() {
     try {
-      const data = await window.auraAPI?.loadUserData();
+      const data = await window.chainsawAPI?.loadUserData();
       if (data) {
         this.userData = { ...this.userData, ...data };
         if (!this.userData.downloads) this.userData.downloads = [];
@@ -3791,17 +3804,16 @@ class AuraApp {
     // Re-scan local folders in the background so a large library doesn't delay startup
     this._rescanLocalFolders();
 
-    // Set initial track on entry (shows correct artist and cover immediately)
-    const initialTrack = (this.userData.history && this.userData.history.length > 0)
+    // The last song listened to is shown (not played) so play resumes it. On a first
+    // start there is none: nothing is loaded until the user picks a song.
+    const initialTrack = this.userData.history && this.userData.history.length > 0
       ? this.userData.history[0]
-      : this.trendingTracks[0];
+      : null;
 
     if (initialTrack) {
       this.currentTrack = initialTrack;
       this.audio.currentTrack = initialTrack;
-      this.queue = (this.userData.history && this.userData.history.length > 0)
-        ? [...this.userData.history]
-        : [...this.trendingTracks];
+      this.queue = [...this.userData.history];
       this.queueIndex = 0;
       this._updatePlayerMetadata(initialTrack);
     }
@@ -3810,7 +3822,7 @@ class AuraApp {
   async _rescanLocalFolders() {
     for (const folder of this.userData.scannedFolders || []) {
       try {
-        const songs = await window.auraAPI?.scanFolder(folder);
+        const songs = await window.chainsawAPI?.scanFolder(folder);
         if (!songs) continue;
         const existingPaths = new Set(this.localLibrary.map(s => s.path));
         this.localLibrary.push(...songs.filter(s => !existingPaths.has(s.path)));
@@ -3822,7 +3834,7 @@ class AuraApp {
 
   async _saveUserData() {
     try {
-      await window.auraAPI?.saveUserData(this.userData);
+      await window.chainsawAPI?.saveUserData(this.userData);
     } catch (e) {
       console.error('Failed saving user data:', e);
     }
@@ -3847,6 +3859,6 @@ class AuraApp {
 }
 
 window.addEventListener('DOMContentLoaded', () => {
-  window.app = new AuraApp();
+  window.app = new ChainsawApp();
   window.app.init();
 });

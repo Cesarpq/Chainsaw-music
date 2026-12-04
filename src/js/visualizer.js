@@ -1,5 +1,5 @@
 /**
- * Aura Music - High Performance Canvas Visualizer & Dynamic Fluid Ambient Mesh
+ * Chainsaw Music - High Performance Canvas Visualizer & Dynamic Fluid Ambient Mesh
  */
 
 class AudioVisualizer {
@@ -8,7 +8,7 @@ class AudioVisualizer {
     this.ctx = canvasElement.getContext('2d');
     this.audioEngine = audioEngine;
 
-    this.mode = 'aura'; // 'aura' or 'bars'
+    this.mode = 'ambient'; // 'ambient' or 'bars'
     this.animationId = null;
     this.isRunning = false;
 
@@ -24,6 +24,10 @@ class AudioVisualizer {
       { x: 0.85, y: 0.75, vx: -0.0015, vy: -0.0012, r: 0.4 }
     ];
 
+    // Phones: a small canvas, 30 frames per second and no drawing while the app is hidden
+    this.lowPower = document.documentElement.classList.contains('is-android');
+    this._lastFrame = 0;
+
     this._resize();
     window.addEventListener('resize', () => this._resize());
   }
@@ -31,7 +35,9 @@ class AudioVisualizer {
   _resize() {
     if (!this.canvas) return;
     const rect = this.canvas.getBoundingClientRect();
-    const dpr = Math.min(window.devicePixelRatio || 1, 2);
+    // The canvas is shown blurred, so a phone draws it at a fraction of the screen's
+    // resolution: the same look for a small part of the work
+    const dpr = this.lowPower ? 0.25 : Math.min(window.devicePixelRatio || 1, 2);
     this.width = rect.width;
     this.height = rect.height;
     this.canvas.width = Math.round(rect.width * dpr);
@@ -54,7 +60,7 @@ class AudioVisualizer {
           this._applyPalette(this._readPixels(copy));
         } catch (err) {}
       };
-      copy.src = `aura-media://cover/?u=${encodeURIComponent(imgElement.src)}`;
+      copy.src = window.chainsawAPI?.mediaUrl?.('cover', imgElement.src) || `chainsaw-media://cover/?u=${encodeURIComponent(imgElement.src)}`;
       return;
     }
     this._applyPalette(imgData);
@@ -122,6 +128,14 @@ class AudioVisualizer {
 
   _loop() {
     if (!this.isRunning) return;
+    if (this.lowPower) {
+      const now = performance.now();
+      if (document.hidden || now - this._lastFrame < 33) {
+        this.animationId = requestAnimationFrame(() => this._loop());
+        return;
+      }
+      this._lastFrame = now;
+    }
 
     this.audioEngine.getFrequencyData(this.fftData);
 
@@ -134,8 +148,8 @@ class AudioVisualizer {
 
     this.ctx.clearRect(0, 0, this.width, this.height);
 
-    if (this.mode === 'aura') {
-      this._renderAuraMesh(bassRatio);
+    if (this.mode === 'ambient') {
+      this._renderAmbientMesh(bassRatio);
     } else {
       this._renderSpectrumBars();
     }
@@ -143,7 +157,7 @@ class AudioVisualizer {
     this.animationId = requestAnimationFrame(() => this._loop());
   }
 
-  _renderAuraMesh(bassRatio) {
+  _renderAmbientMesh(bassRatio) {
     const w = this.width;
     const h = this.height;
 

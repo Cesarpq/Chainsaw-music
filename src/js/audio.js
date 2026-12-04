@@ -1,5 +1,5 @@
 /**
- * Aura Music - High Performance Dual-Deck Audio Engine
+ * Chainsaw Music - High Performance Dual-Deck Audio Engine
  * Web Audio API: 10-Band EQ · Analyser · MediaSession
  * + Seamless Dual-Deck Crossfade · Volume Normalization · Real-time Effects · Sleep Timer
  */
@@ -126,7 +126,13 @@ class AudioEngine {
     if (this.isInitialized) return;
     try {
       const AudioContextClass = window.AudioContext || window.webkitAudioContext;
-      this.audioCtx = new AudioContextClass();
+      // On phones the smallest ("interactive") audio buffers run dry whenever the page is
+      // busy (changing views, loading covers), which is heard as crackling. Music needs no
+      // low latency, so Android uses the larger "playback" buffers.
+      const isAndroid = document.documentElement.classList.contains('is-android');
+      this.audioCtx = isAndroid
+        ? new AudioContextClass({ latencyHint: 'playback' })
+        : new AudioContextClass();
 
       // Analyser Node for visualizer
       this.analyser = this.audioCtx.createAnalyser();
@@ -349,7 +355,7 @@ class AudioEngine {
       if (track.isLocal) {
         streamSrc = this._localMediaSrc(track.path);
       } else {
-        const streamData = await window.auraAPI.resolveStream(track.videoId || track.id);
+        const streamData = await window.chainsawAPI.resolveStream(track.videoId || track.id);
         if (playReqId !== this._playRequestId) return; // Stale request
         if (!streamData || !streamData.url) throw new Error('No se pudo obtener el flujo de audio');
         streamSrc = this._remoteMediaSrc(streamData.url);
@@ -399,7 +405,7 @@ class AudioEngine {
     navigator.mediaSession.metadata = new MediaMetadata({
       title:  track.title  || 'Canción',
       artist: track.artist || 'Artista',
-      album:  track.album  || 'Aura Music',
+      album:  track.album  || 'Chainsaw Music',
       artwork
     });
   }
@@ -514,13 +520,14 @@ class AudioEngine {
     this._startCrossfade(this._cfNextTrack);
   }
 
-  // Audio goes through aura-media:// (main.js), which adds CORS headers for Web Audio
+  // Audio goes through chainsaw-media:// (main.js), which adds CORS headers for Web Audio.
+  // On Android the bridge serves the same routes under the page's origin (mediaUrl).
   _localMediaSrc(filePath) {
-    return `aura-media://local/?p=${encodeURIComponent(filePath)}`;
+    return window.chainsawAPI?.mediaUrl?.('local', filePath) || `chainsaw-media://local/?p=${encodeURIComponent(filePath)}`;
   }
 
   _remoteMediaSrc(url) {
-    return `aura-media://remote/?u=${encodeURIComponent(url)}`;
+    return window.chainsawAPI?.mediaUrl?.('remote', url) || `chainsaw-media://remote/?u=${encodeURIComponent(url)}`;
   }
 
   async prepareCrossfadeNext(track) {
@@ -533,7 +540,7 @@ class AudioEngine {
       if (track.isLocal) {
         src = this._localMediaSrc(track.path);
       } else {
-        const streamData = await window.auraAPI.resolveStream(track.videoId || track.id);
+        const streamData = await window.chainsawAPI.resolveStream(track.videoId || track.id);
         if (streamData && streamData.url) src = this._remoteMediaSrc(streamData.url);
       }
       if (prepareId !== this._cfPrepareId) return;
