@@ -1,0 +1,9 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- Android 11 and older. Only the library (playlists, favorites, settings…) and the
+     playlist covers are backed up: not the downloads (large), nor Python and yt-dlp
+     updates (code, which must never come back from a backup). -->
+<full-backup-content>
+    <include domain="file" path="chainsaw_library.json" />
+    <include domain="file" path="chainsaw_library.json.bak" />
+    <include domain="file" path="covers/" />
+</full-backup-content>

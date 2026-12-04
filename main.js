@@ -1,6 +1,6 @@
 const { app, BrowserWindow, ipcMain, dialog, protocol, shell, net, Tray, Menu, nativeImage } = require('electron');
 const path = require('path');
-const { pathToFileURL } = require('url');
+const { pathToFileURL, fileURLToPath } = require('url');
 const fs = require('fs');
 const { Readable } = require('stream');
 const crypto = require('crypto');
@@ -45,11 +45,56 @@ const approvedFiles = new Set();
 const normalizePath = (p) => path.resolve(String(p)).toLowerCase();
 
 function approveFolder(folder) {
-  if (typeof folder === 'string' && folder) approvedFolders.add(normalizePath(folder));
+  if (typeof folder !== 'string' || !folder) return;
+  const key = normalizePath(folder);
+  if (approvedFolders.has(key)) return;
+  approvedFolders.add(key);
+  scheduleApprovalsSave();
 }
 
 function approveFile(file) {
-  if (typeof file === 'string' && file) approvedFiles.add(normalizePath(file));
+  if (typeof file !== 'string' || !file) return;
+  const key = normalizePath(file);
+  if (approvedFiles.has(key)) return;
+  approvedFiles.add(key);
+  scheduleApprovalsSave();
+}
+
+// The approvals are kept by the main process in their own file. They used to be rebuilt
+// from the library, which the page writes: a compromised page could then have listed any
+// file as a local song and had it served after a restart.
+let approvalsReady = false;   // loaded at startup; changes are saved from then on
+let approvalsTrusted = false; // false until the file exists (first start of this version)
+let approvalsSaveTimer = null;
+const approvalsFile = () => path.join(app.getPath('userData'), 'approved_media.json');
+
+function loadApprovals() {
+  try {
+    const data = JSON.parse(fs.readFileSync(approvalsFile(), 'utf8'));
+    (Array.isArray(data.folders) ? data.folders : []).forEach(f => typeof f === 'string' && f && approvedFolders.add(normalizePath(f)));
+    (Array.isArray(data.files) ? data.files : []).forEach(f => typeof f === 'string' && f && approvedFiles.add(normalizePath(f)));
+    return true;
+  } catch (e) {
+    return false;
+  }
+}
+
+function saveApprovalsNow() {
+  clearTimeout(approvalsSaveTimer);
+  approvalsSaveTimer = null;
+  try {
+    const tmp = approvalsFile() + '.tmp';
+    fs.writeFileSync(tmp, JSON.stringify({ version: 1, folders: [...approvedFolders], files: [...approvedFiles] }), 'utf8');
+    fs.renameSync(tmp, approvalsFile());
+  } catch (err) {
+    console.error('Could not save approved media:', err.message);
+  }
+}
+
+function scheduleApprovalsSave() {
+  if (!approvalsReady) return;
+  clearTimeout(approvalsSaveTimer);
+  approvalsSaveTimer = setTimeout(saveApprovalsNow, 500);
 }
 
 function isInsideFolder(file, folder) {
@@ -242,6 +287,38 @@ async function trimCoverCache() {
   }
 }
 
+// Images chosen as playlist covers, copied into the app's covers folder. Served here so
+// the page needs no file: access (see the Content-Security-Policy in index.html).
+const PLAYLIST_COVER_FILE = /^pl_[\w-]{1,60}\.(jpg|jpeg|png|webp|gif)$/i;
+const IMAGE_MIME_TYPES = { '.jpg': 'image/jpeg', '.jpeg': 'image/jpeg', '.png': 'image/png', '.webp': 'image/webp', '.gif': 'image/gif' };
+
+async function servePlaylistCover(name) {
+  if (!PLAYLIST_COVER_FILE.test(name)) return new Response('Forbidden', { status: 403, headers: CORS_HEADERS });
+  try {
+    const data = await fs.promises.readFile(path.join(coversPath, name));
+    const type = IMAGE_MIME_TYPES[path.extname(name).toLowerCase()];
+    return new Response(data, { headers: { ...CORS_HEADERS, 'Content-Type': type, 'Cache-Control': 'no-cache' } });
+  } catch (e) {
+    return new Response('Not found', { status: 404, headers: CORS_HEADERS });
+  }
+}
+
+const playlistCoverUrl = (fileName) =>
+  `chainsaw-media://playlist-cover/?f=${encodeURIComponent(fileName)}&v=${Date.now()}`;
+
+// Covers saved by earlier versions as file:// links to the covers folder
+function migratePlaylistCoverUrl(value) {
+  if (typeof value !== 'string' || !value.startsWith('file:')) return value;
+  try {
+    const file = fileURLToPath(value.split(/[?#]/)[0]);
+    if (normalizePath(path.dirname(file)) !== normalizePath(coversPath)) return null;
+    const name = path.basename(file);
+    return PLAYLIST_COVER_FILE.test(name) ? playlistCoverUrl(name) : null;
+  } catch (e) {
+    return null;
+  }
+}
+
 function registerMediaProtocol() {
   protocol.handle('chainsaw-media', async (request) => {
     try {
@@ -251,6 +328,9 @@ function registerMediaProtocol() {
       }
       if (url.hostname === 'remote') {
         return await proxyRemoteMedia(url.searchParams.get('u') || '', request);
+      }
+      if (url.hostname === 'playlist-cover') {
+        return await servePlaylistCover(url.searchParams.get('f') || '');
       }
       if (url.hostname === 'cover') {
         return await serveCover(url.searchParams.get('u') || '');
@@ -845,6 +925,8 @@ app.whenReady().then(() => {
   Menu.setApplicationMenu(null);
   migrateLegacyUserData();
   ensureStorage();
+  approvalsTrusted = loadApprovals();
+  approvalsReady = true;
   cleanPartialDownloads();
   trimCoverCache();
   registerMediaProtocol();
@@ -858,6 +940,7 @@ app.whenReady().then(() => {
 });
 
 app.on('before-quit', () => {
+  if (approvalsSaveTimer) saveApprovalsNow();
   // Otherwise Windows may keep showing the tray icon until the mouse passes over it
   if (tray) tray.destroy();
   tray = null;
@@ -1043,13 +1126,70 @@ const BROWSER_HEADERS = {
 const IMPORT_HOSTS = /^(open\.spotify\.com|music\.apple\.com|(www\.)?deezer\.com)$/i;
 const MAX_IMPORT_TRACKS = 2000;
 
-async function fetchImportPage(url) {
-  const res = await net.fetch(url, { headers: BROWSER_HEADERS });
-  // Services redirect between their own pages (e.g. Apple Music adds the country)
-  const finalHost = new URL(res.url || url).hostname;
-  if (!IMPORT_HOSTS.test(finalHost)) throw new Error('El enlace llevó a otra página');
-  if (!res.ok) throw new Error(`El servicio respondió con el código ${res.status}`);
-  return res.text();
+const MAX_IMPORT_BYTES = 10 * 1024 * 1024;
+const IMPORT_TIMEOUT_MS = 30000;
+const DEEZER_API_HOST = /^api\.deezer\.com$/i;
+
+// Downloads one page of a music service. Each redirect is checked before it is
+// followed, so a link can never make the app request another host (e.g. one on the
+// local network): net.fetch would follow it first and only then show where it went.
+function fetchImportText(url, allowedHosts = IMPORT_HOSTS) {
+  return new Promise((resolve, reject) => {
+    let settled = false;
+    const finish = (err, value) => {
+      if (settled) return;
+      settled = true;
+      clearTimeout(timer);
+      if (err) {
+        try { request.abort(); } catch (e) {}
+        reject(err);
+      } else {
+        resolve(value);
+      }
+    };
+    const allowed = (target) => {
+      try {
+        const u = new URL(target);
+        return u.protocol === 'https:' && allowedHosts.test(u.hostname);
+      } catch (e) {
+        return false;
+      }
+    };
+    if (!allowed(url)) return reject(new Error('El enlace llevó a otra página'));
+
+    const request = net.request({ url, redirect: 'manual' });
+    Object.entries(BROWSER_HEADERS).forEach(([name, value]) => request.setHeader(name, value));
+    const timer = setTimeout(() => finish(new Error('El servicio tardó demasiado en responder')), IMPORT_TIMEOUT_MS);
+    let redirects = 0;
+
+    request.on('redirect', (statusCode, method, redirectUrl) => {
+      // Services redirect between their own pages (e.g. Apple Music adds the country)
+      if (!allowed(redirectUrl) || ++redirects > 5) return finish(new Error('El enlace llevó a otra página'));
+      request.followRedirect();
+    });
+    request.on('response', (response) => {
+      const chunks = [];
+      let size = 0;
+      response.on('data', (chunk) => {
+        size += chunk.length;
+        if (size > MAX_IMPORT_BYTES) return finish(new Error('La página es demasiado grande'));
+        chunks.push(chunk);
+      });
+      response.on('end', () => {
+        if (response.statusCode >= 400) return finish(new Error(`El servicio respondió con el código ${response.statusCode}`));
+        finish(null, Buffer.concat(chunks).toString('utf8'));
+      });
+      response.on('error', (err) => finish(err));
+    });
+    request.on('error', (err) => finish(err));
+    request.end();
+  });
+}
+
+const fetchImportPage = (url) => fetchImportText(url);
+
+async function fetchDeezerJson(url) {
+  return JSON.parse(await fetchImportText(url, DEEZER_API_HOST));
 }
 
 // Spotify: the embed page carries the track list (up to 100 songs)
@@ -1097,8 +1237,7 @@ async function readAppleMusic(url) {
 async function readDeezer(url) {
   const m = url.pathname.match(/\/(playlist|album)\/(\d+)/);
   if (!m) throw new Error('El enlace de Deezer debe ser de una playlist o un álbum');
-  const res = await net.fetch(`https://api.deezer.com/${m[1]}/${m[2]}`, { headers: BROWSER_HEADERS });
-  const info = await res.json();
+  const info = await fetchDeezerJson(`https://api.deezer.com/${m[1]}/${m[2]}`);
   if (info.error) throw new Error('Deezer no encontró esa lista (¿es privada?)');
   const tracks = [];
   let page = info.tracks;
@@ -1106,7 +1245,7 @@ async function readDeezer(url) {
     (page.data || []).forEach(t => tracks.push({ title: t.title, artist: t.artist?.name || '', album: t.album?.title || '', duration: t.duration || 0 }));
     const next = page.next && new URL(page.next);
     if (!next || next.hostname !== 'api.deezer.com') break;
-    page = await (await net.fetch(next.href, { headers: BROWSER_HEADERS })).json();
+    page = await fetchDeezerJson(next.href);
   }
   return { service: 'Deezer', title: info.title || 'Playlist de Deezer', tracks };
 }
@@ -1337,7 +1476,7 @@ handleIpc('pick-playlist-cover', async (event, playlistId) => {
   await removePlaylistCoverFiles(playlistId);
   const dest = path.join(coversPath, `${playlistId}${path.extname(source).toLowerCase()}`);
   await fs.promises.copyFile(source, dest);
-  return `${pathToFileURL(dest).href}?v=${Date.now()}`;
+  return playlistCoverUrl(path.basename(dest));
 });
 
 handleIpc('remove-playlist-cover', async (event, playlistId) => {
@@ -1698,17 +1837,28 @@ handleIpc('load-user-data', async () => {
     const saved = await readLibraryFile();
     if (saved) {
       result = { ...result, ...migrateLocalSongIds(saved) };
+      if (Array.isArray(result.playlists)) {
+        result.playlists.forEach(p => { if (p && p.cover) p.cover = migratePlaylistCoverUrl(p.cover); });
+      }
       if (!result.downloads) result.downloads = [];
       // Forget downloads whose file was removed outside the app
       result.downloads = result.downloads.filter(d => !d.path || fs.existsSync(d.path));
     }
 
-    // Folders and local songs the user already added may be played again
-    (Array.isArray(result.scannedFolders) ? result.scannedFolders : []).forEach(approveFolder);
-    const songLists = [result.favorites, result.history, result.downloads,
-      ...(Array.isArray(result.playlists) ? result.playlists.map(p => p && p.songs) : []),
-      result.stats && result.stats.songs ? Object.values(result.stats.songs) : []];
-    songLists.forEach(list => (Array.isArray(list) ? list : []).forEach(s => s && s.isLocal && approveFile(s.path)));
+    // First start with the approvals file: the folders and local songs already in the
+    // library were added by the user in earlier versions, so they are approved once.
+    // From then on only the folder dialog and imported playlists approve files.
+    if (!approvalsTrusted && saved) {
+      (Array.isArray(result.scannedFolders) ? result.scannedFolders : []).forEach(approveFolder);
+      const songLists = [result.favorites, result.history, result.downloads,
+        ...(Array.isArray(result.playlists) ? result.playlists.map(p => p && p.songs) : []),
+        result.stats && result.stats.songs ? Object.values(result.stats.songs) : []];
+      songLists.forEach(list => (Array.isArray(list) ? list : []).forEach(s => s && s.isLocal && approveFile(s.path)));
+    }
+    if (!approvalsTrusted) {
+      approvalsTrusted = true;
+      saveApprovalsNow();
+    }
 
     // Auto-detect any downloaded audio files on disk (skips .part and other non-audio files)
     if (fs.existsSync(downloadsPath)) {
