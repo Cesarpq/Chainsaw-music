@@ -29,7 +29,38 @@
   ];
 
   const body = () => document.body;
-  const setDrawer = (open) => body().classList.toggle('m-drawer-open', open);
+  const setDrawer = (open) => {
+    if (open) refreshDrawer();
+    body().classList.toggle('m-drawer-open', open);
+  };
+
+  // The drawer shows the song playing now and each playlist's cover
+  function refreshDrawer() {
+    const now = document.querySelector('.m-drawer-now');
+    const track = window.app?.audio?.currentTrack;
+    if (now) {
+      now.hidden = !track;
+      if (track) {
+        now.querySelector('.m-drawer-now-cover').src = document.getElementById('playerCoverImg')?.src || '';
+        now.querySelector('.m-drawer-now-title').textContent =
+          `${track.title || ''}${track.artist ? ' · ' + track.artist : ''}`;
+      }
+    }
+    const playlists = window.app?.userData?.playlists || [];
+    document.querySelectorAll('#sidebarPlaylistsList .nav-item[data-plid]').forEach((item) => {
+      const pl = playlists.find((p) => p.id === item.getAttribute('data-plid'));
+      const first = pl && pl.songs && pl.songs[0];
+      const cover = (pl && pl.cover) || (first && (first.cover || first.thumbnail)) || '';
+      let tile = item.querySelector('.m-pl-cover');
+      if (!tile) {
+        tile = document.createElement('span');
+        tile.className = 'm-pl-cover';
+        item.prepend(tile);
+      }
+      tile.style.backgroundImage = /^(https:|data:image\/|\/|https?:\/\/localhost)/.test(cover) ? `url(${JSON.stringify(cover)})` : '';
+      tile.classList.toggle('has-cover', !!tile.style.backgroundImage);
+    });
+  }
   const setPlayer = (open) => body().classList.toggle('m-player-open', open);
 
   function build() {
@@ -50,6 +81,30 @@
     backdrop.className = 'm-backdrop';
     backdrop.addEventListener('click', () => setDrawer(false));
     body().appendChild(backdrop);
+
+    // Drawer header (app name) and the song playing now
+    const sidebar = document.querySelector('.sidebar');
+    if (sidebar) {
+      const head = document.createElement('div');
+      head.className = 'm-drawer-head';
+      head.innerHTML = `
+        <div class="m-drawer-logo">${document.querySelector('.brand-icon')?.outerHTML || ''}</div>
+        <div class="m-drawer-brand">
+          <div class="m-drawer-name">Chainsaw Music</div>
+          <div class="m-drawer-sub">Tu música, sin anuncios</div>
+        </div>`;
+      const now = document.createElement('button');
+      now.type = 'button';
+      now.className = 'm-drawer-now';
+      now.innerHTML = `
+        <img class="m-drawer-now-cover" alt="">
+        <span class="m-drawer-now-text">
+          <span class="m-drawer-now-label">Sonando ahora</span>
+          <span class="m-drawer-now-title"></span>
+        </span>`;
+      now.addEventListener('click', () => { setDrawer(false); setPlayer(true); });
+      sidebar.prepend(head, now);
+    }
 
     // Choosing anything in the drawer closes it
     document.querySelector('.sidebar')?.addEventListener('click', (e) => {
@@ -101,10 +156,20 @@
       closeBtn.addEventListener('click', (e) => { e.stopPropagation(); setPlayer(false); });
       player.prepend(closeBtn);
 
-      player.querySelector('.player-track-info')?.addEventListener('click', (e) => {
+      // In the mini player, tapping the song (cover, title or artist) opens the full
+      // player. The desktop handlers (artist page, lyrics) only run in the full player.
+      const info = player.querySelector('.player-track-info');
+      info?.addEventListener('click', (e) => {
         if (e.target.closest('button')) return;
-        if (!body().classList.contains('m-player-open')) setPlayer(true);
-      });
+        if (body().classList.contains('m-player-open')) {
+          // The artist opens over the app: the sheet steps aside
+          if (e.target.closest('#playerTrackArtist')) setTimeout(() => setPlayer(false), 0);
+          return;
+        }
+        e.preventDefault();
+        e.stopPropagation();
+        setPlayer(true);
+      }, true);
       // Queue and lyrics open full screen: the sheet steps aside for them
       ['btnQueueToggle', 'btnLyricsToggle'].forEach((id) => {
         document.getElementById(id)?.addEventListener('click', () => setPlayer(false));

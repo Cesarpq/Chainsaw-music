@@ -242,6 +242,15 @@ class ChainsawApp {
       this.playQueue(this._applyListView('recent', this.userData.history || []), 0);
     });
 
+    document.querySelectorAll('#recentModeBar [data-mode]').forEach(btn => {
+      btn.addEventListener('click', () => {
+        this.userData.settings = this.userData.settings || {};
+        this.userData.settings.recentView = btn.getAttribute('data-mode');
+        this._saveUserData();
+        this._renderRecent();
+      });
+    });
+
     document.getElementById('btnPlayAllDownloads')?.addEventListener('click', () => {
       this.playQueue(this._applyListView('downloads', this.userData.downloads || []), 0);
     });
@@ -407,7 +416,11 @@ class ChainsawApp {
     this._hideSuggestions();
     input.blur();
     this._rememberSearch(query);
-    this.executeSearch(query);
+    // Typing already searched (after a short pause): pressing Enter for the same text
+    // only closes the keyboard instead of loading the same results again
+    const shown = this.activeView === 'search' && this.currentSearchQuery === query
+      && document.getElementById('searchResultsTitle')?.textContent === `Resultados para "${query}"`;
+    if (!shown) this.executeSearch(query);
   }
 
   _rememberSearch(query) {
@@ -2833,10 +2846,92 @@ class ChainsawApp {
 
   _renderRecent() {
     const history = this.userData.history || [];
-    const shown = this._applyListView('recent', history);
+    const mode = this.userData.settings?.recentView === 'songs' ? 'songs' : 'albums';
+    document.querySelectorAll('#recentModeBar [data-mode]').forEach(btn => {
+      btn.classList.toggle('active', btn.getAttribute('data-mode') === mode);
+    });
+    const grid = document.getElementById('recentAlbumsGrid');
+    const table = document.getElementById('recentSongTable');
+    const toolbar = document.querySelector('.list-toolbar[data-list="recent"]');
+    if (grid) grid.style.display = mode === 'albums' ? '' : 'none';
+    if (table) table.style.display = mode === 'songs' ? '' : 'none';
+    if (toolbar) toolbar.style.display = mode === 'songs' ? '' : 'none';
+
     const summary = document.getElementById('recentSummaryText');
+    if (mode === 'albums') {
+      const groups = this._recentAlbums(history);
+      if (summary) summary.textContent = `${groups.length} ${groups.length === 1 ? 'álbum' : 'álbumes'} · ${history.length} canciones en tu historial`;
+      this._renderRecentAlbums(groups);
+      return;
+    }
+    const shown = this._applyListView('recent', history);
     if (summary) summary.textContent = this._listSummary(`${history.length} canciones en tu historial`, history, shown);
     this._renderSongTable('recentSongList', shown);
+  }
+
+  // History grouped by album, most recent first. Songs without an album stay on their own.
+  _recentAlbums(history) {
+    const groups = [];
+    const byKey = new Map();
+    for (const song of history) {
+      if (!song) continue;
+      const album = String(song.album || '').trim();
+      const artist = this.cleanArtistName(song.artist, song.title) || '';
+      const key = song.albumId ? `id:${song.albumId}`
+        : album ? `name:${album.toLowerCase()}|${artist.toLowerCase()}`
+        : `song:${song.id || song.videoId || song.path}`;
+      let group = byKey.get(key);
+      if (!group) {
+        group = {
+          albumId: song.albumId || null,
+          title: album || song.title || 'Canción',
+          artist,
+          cover: song.cover || song.thumbnail || '',
+          isAlbum: !!(album || song.albumId),
+          songs: []
+        };
+        byKey.set(key, group);
+        groups.push(group);
+      }
+      group.songs.push(song);
+    }
+    return groups;
+  }
+
+  _renderRecentAlbums(groups) {
+    const grid = document.getElementById('recentAlbumsGrid');
+    if (!grid) return;
+    if (groups.length === 0) {
+      grid.innerHTML = `<div style="grid-column: 1 / -1; text-align: center; padding: 30px; color: var(--text-dim);">Todavía no has escuchado nada.</div>`;
+      return;
+    }
+    grid.innerHTML = groups.map((g, i) => {
+      const count = g.songs.length;
+      const detail = g.isAlbum ? `${count} ${count === 1 ? 'canción escuchada' : 'canciones escuchadas'}` : 'Canción';
+      return `
+        <div class="music-card" data-index="${i}">
+          <div class="card-cover-wrapper">
+            <img class="card-cover" src="${this.escapeHTML(g.cover || 'assets/default-cover.svg')}" alt="" loading="lazy">
+            <button class="card-play-btn" title="Reproducir">
+              <svg viewBox="0 0 24 24"><polygon points="5 3 19 12 5 21 5 3"></polygon></svg>
+            </button>
+          </div>
+          <div class="card-title">${this.escapeHTML(g.title)}</div>
+          <div class="card-artist">${this.escapeHTML(g.artist ? `${g.artist} • ${detail}` : detail)}</div>
+        </div>`;
+    }).join('');
+
+    grid.querySelectorAll('.music-card').forEach(card => {
+      const group = groups[parseInt(card.getAttribute('data-index'), 10)];
+      card.querySelector('.card-play-btn')?.addEventListener('click', (e) => {
+        e.stopPropagation();
+        this.playQueue(group.songs, 0); // the songs you heard from it
+      });
+      card.addEventListener('click', () => {
+        if (group.albumId) this.openAlbum(group.albumId); // the whole album
+        else this.playQueue(group.songs, 0);
+      });
+    });
   }
 
   _renderFavorites() {

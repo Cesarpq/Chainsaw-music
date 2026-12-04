@@ -889,3 +889,712 @@ body.theme-light.m-player-open .btn-tool { background: rgba(0, 0, 0, 0.06); }
 }
 /* Messages stay clear of the full player's controls */
 .m-player-open .app-toast { bottom: calc(150px + var(--m-safe-bottom)); }
+
+/* ════════════════════════════════════════════════════════════════
+   Lyrics: an opaque screen of their own (without the desktop blur the
+   semi-transparent background let the previous screen show through)
+   ════════════════════════════════════════════════════════════════ */
+.is-android .lyrics-overlay {
+  background:
+    radial-gradient(130% 70% at 50% 0%, color-mix(in srgb, var(--m-c1) 45%, transparent) 0%, transparent 70%),
+    linear-gradient(180deg, color-mix(in srgb, var(--m-c2) 18%, var(--m-bg)) 0%, var(--m-bg) 60%);
+  background-color: var(--m-bg);
+}
+.is-android body.theme-light .lyrics-overlay {
+  background:
+    radial-gradient(130% 70% at 50% 0%, color-mix(in srgb, var(--m-c1) 25%, transparent) 0%, transparent 70%),
+    var(--m-bg);
+}
+
+/* ════════════════════════════════════════════════════════════════
+   Menu drawer
+   ════════════════════════════════════════════════════════════════ */
+.is-android .sidebar::before { content: none; display: none; }
+.is-android .sidebar {
+  gap: 14px;
+  padding-top: calc(14px + var(--m-safe-top));
+  background:
+    radial-gradient(120% 40% at 0% 0%, color-mix(in srgb, var(--m-c1) 28%, transparent) 0%, transparent 70%),
+    #101017;
+  border-right: 1px solid rgba(255, 255, 255, 0.06);
+}
+
+/* Header: logo tile + name */
+.m-drawer-head {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  padding: 6px 6px 4px;
+}
+.m-drawer-logo {
+  width: 46px;
+  height: 46px;
+  flex: 0 0 46px;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  border-radius: 14px;
+  background: linear-gradient(135deg, var(--m-c1), var(--m-c2));
+  box-shadow: 0 8px 20px color-mix(in srgb, var(--m-c1) 45%, transparent);
+}
+.m-drawer-logo svg { width: 26px; height: 26px; fill: #fff; }
+.m-drawer-name { font-size: 19px; font-weight: 800; letter-spacing: -0.3px; color: var(--text-main); }
+.m-drawer-sub { font-size: 12.5px; color: var(--text-muted); margin-top: 1px; }
+
+/* The song playing now */
+.m-drawer-now {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  width: 100%;
+  padding: 10px;
+  border: 1px solid rgba(255, 255, 255, 0.07);
+  border-radius: 16px;
+  background: linear-gradient(90deg, color-mix(in srgb, var(--m-c1) 30%, #1a1a24), #1a1a24);
+  color: var(--text-main);
+  font-family: inherit;
+  text-align: left;
+  cursor: pointer;
+}
+.m-drawer-now[hidden] { display: none; }
+.m-drawer-now-cover {
+  width: 44px;
+  height: 44px;
+  flex: 0 0 44px;
+  border-radius: 10px;
+  object-fit: cover;
+  box-shadow: 0 6px 14px rgba(0, 0, 0, 0.4);
+}
+.m-drawer-now-text { display: flex; flex-direction: column; min-width: 0; }
+.m-drawer-now-label {
+  font-size: 10.5px;
+  font-weight: 700;
+  letter-spacing: 1px;
+  text-transform: uppercase;
+  color: var(--m-accent);
+}
+.m-drawer-now-title {
+  font-size: 14px;
+  font-weight: 600;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+/* Sections as cards */
+.is-android .sidebar .nav-section {
+  gap: 2px;
+  padding: 8px 6px;
+  border-radius: 18px;
+  background: rgba(255, 255, 255, 0.035);
+  border: 1px solid rgba(255, 255, 255, 0.05);
+}
+.is-android .sidebar .nav-label {
+  padding: 4px 10px 8px;
+  font-size: 11px;
+  font-weight: 700;
+  letter-spacing: 1.2px;
+  color: var(--text-muted);
+}
+
+/* Items: the icon sits in a colored tile */
+.is-android .sidebar .nav-item {
+  gap: 14px;
+  padding: 7px 10px;
+  min-height: 50px;
+  border: none;
+  color: var(--text-main);
+  font-size: 15px;
+  font-weight: 600;
+}
+.is-android .sidebar .nav-item > svg {
+  width: 36px;
+  height: 36px;
+  flex: 0 0 36px;
+  padding: 8px;
+  border-radius: 11px;
+  stroke: #fff;
+  background: var(--m-tile, rgba(255, 255, 255, 0.1));
+}
+.is-android .sidebar .nav-item[data-view="home"]      { --m-tile: linear-gradient(135deg, #8b5cf6, #6366f1); }
+.is-android .sidebar .nav-item[data-view="search"]    { --m-tile: linear-gradient(135deg, #3b82f6, #06b6d4); }
+.is-android .sidebar .nav-item[data-view="local"]     { --m-tile: linear-gradient(135deg, #f59e0b, #f97316); }
+.is-android .sidebar .nav-item[data-view="settings"]  { --m-tile: linear-gradient(135deg, #64748b, #475569); }
+.is-android .sidebar .nav-item[data-view="recent"]    { --m-tile: linear-gradient(135deg, #14b8a6, #0ea5e9); }
+.is-android .sidebar .nav-item[data-view="stats"]     { --m-tile: linear-gradient(135deg, #22c55e, #16a34a); }
+.is-android .sidebar .nav-item[data-view="favorites"] { --m-tile: linear-gradient(135deg, #ec4899, #f43f5e); }
+.is-android .sidebar .nav-item[data-view="downloads"] { --m-tile: linear-gradient(135deg, #06b6d4, #3b82f6); }
+.is-android .sidebar #btnCreatePlaylist,
+.is-android .sidebar #btnImportPlaylist { color: var(--text-dim); }
+.is-android .sidebar #btnCreatePlaylist > svg,
+.is-android .sidebar #btnImportPlaylist > svg {
+  background: transparent;
+  stroke: var(--text-dim);
+  border: 1.5px dashed rgba(255, 255, 255, 0.22);
+}
+.is-android .sidebar .nav-item.active {
+  background: color-mix(in srgb, var(--m-c1) 20%, transparent);
+  box-shadow: inset 3px 0 0 var(--m-c1);
+}
+.is-android .sidebar .nav-badge {
+  min-width: 26px;
+  text-align: center;
+  font-weight: 700;
+  background: rgba(255, 255, 255, 0.1);
+  color: var(--text-main);
+}
+
+/* Playlists: their cover instead of a list icon */
+.is-android .sidebar-playlists-list { max-height: none; overflow: visible; }
+.m-pl-cover {
+  width: 36px;
+  height: 36px;
+  flex: 0 0 36px;
+  border-radius: 9px;
+  background: linear-gradient(135deg, #312e81, #831843) center / cover no-repeat;
+  box-shadow: 0 4px 10px rgba(0, 0, 0, 0.35);
+}
+.m-pl-cover.has-cover { background-size: cover; background-position: center; }
+.is-android .sidebar-playlists-list .nav-item > svg { display: none; }
+
+/* Light theme */
+.is-android body.theme-light .sidebar {
+  background:
+    radial-gradient(120% 40% at 0% 0%, color-mix(in srgb, var(--m-c1) 18%, transparent) 0%, transparent 70%),
+    #ffffff;
+}
+.is-android body.theme-light .sidebar .nav-section {
+  background: rgba(0, 0, 0, 0.025);
+  border-color: rgba(0, 0, 0, 0.05);
+}
+.is-android body.theme-light .m-drawer-now {
+  background: linear-gradient(90deg, color-mix(in srgb, var(--m-c1) 16%, #fff), #fff);
+  border-color: rgba(0, 0, 0, 0.07);
+}
+
+/* Lyrics reach down to the tab bar; the mini player floats on top of them */
+.is-android .lyrics-overlay {
+  height: calc(100% - var(--m-tabbar-height) - var(--m-safe-bottom));
+}
+.is-android .lyrics-container { padding-bottom: calc(var(--m-mini-height) + 22px); }
+.is-android body:has(.lyrics-overlay.active) .player-bar { z-index: 245; }
+
+/* The logo keeps the app's own colors */
+.m-drawer-logo {
+  background: linear-gradient(135deg, #8b5cf6, #ec4899);
+  box-shadow: 0 8px 20px rgba(139, 92, 246, 0.4);
+}
+
+/* ════════════════════════════════════════════════════════════════════
+   REDESIGN — ideas from the big music apps, combined:
+   large bold titles and covers that carry the color of each screen, quick-access
+   tiles and big round play buttons, colorful browse categories, a full-screen
+   player with the cover up front. Elements marked .m-* come from mobile-screens.js.
+   ════════════════════════════════════════════════════════════════════ */
+.is-android {
+  --m-bg: #0a0a0c;
+  --m-surface: #17171c;
+  --m-surface-2: #26262d;
+  --m-dim: #a3a3ab;
+  --m-accent: #b69cff;
+  --m-grad: linear-gradient(135deg, #8b5cf6 0%, #d946ef 55%, #ec4899 100%);
+}
+.is-android body { background: var(--m-bg); }
+.is-android #ambientCanvas { opacity: 0.35; }
+
+/* ── Buttons and chips ─────────────────────────────────────────── */
+.is-android .btn-primary {
+  background: var(--m-grad);
+  color: #fff;
+  border: none;
+  border-radius: 999px;
+  padding: 12px 20px;
+  font-weight: 700;
+  box-shadow: 0 8px 22px rgba(168, 85, 247, 0.35);
+}
+.is-android .btn-primary svg { fill: currentColor; }
+.is-android .btn-secondary {
+  background: var(--m-surface-2);
+  color: var(--text-main);
+  border: none;
+  border-radius: 999px;
+  padding: 12px 18px;
+  font-weight: 600;
+}
+.is-android .btn-secondary svg { width: 18px; height: 18px; }
+.is-android .eq-preset-pill,
+.is-android .mood-chip {
+  background: var(--m-surface-2);
+  color: var(--text-main);
+  border: none;
+  border-radius: 999px;
+  padding: 8px 15px;
+  font-size: 13.5px;
+  font-weight: 600;
+}
+.is-android .eq-preset-pill.active {
+  background: #fff;
+  color: #0a0a0c;
+}
+
+/* ── Titles ─────────────────────────────────────────────────────── */
+.is-android .section-title { font-size: 22px; font-weight: 800; letter-spacing: -0.4px; }
+.is-android .section-sub { color: var(--m-dim); }
+.is-android #viewHome .section-sub { display: none; }
+
+/* ── Home ───────────────────────────────────────────────────────── */
+.is-android #viewHome .hero-banner,
+.is-android #homeRecentSection,
+.is-android #homeMoodsSection { display: none !important; }
+.m-greeting {
+  font-size: 30px;
+  font-weight: 800;
+  letter-spacing: -0.6px;
+  margin: 6px 0 14px;
+  color: var(--text-main);
+}
+.m-chips {
+  display: flex;
+  gap: 8px;
+  overflow-x: auto;
+  margin: 0 -14px 18px;
+  padding: 0 14px;
+  scrollbar-width: none;
+}
+.m-chips::-webkit-scrollbar { display: none; }
+.m-chip {
+  flex: 0 0 auto;
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  padding: 8px 15px;
+  border: none;
+  border-radius: 999px;
+  background: var(--m-surface-2);
+  color: var(--text-main);
+  font-family: inherit;
+  font-size: 13.5px;
+  font-weight: 600;
+  line-height: 1.2;
+  white-space: nowrap;
+  cursor: pointer;
+}
+.m-chip svg { width: 13px; height: 13px; }
+.m-chip-accent { background: var(--m-grad); color: #fff; }
+.m-chip:active, .m-quick-tile:active, .m-browse-tile:active { transform: scale(0.97); }
+
+.m-quick {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 8px;
+  margin-bottom: 28px;
+}
+.m-quick[hidden] { display: none; }
+.m-quick-tile {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  height: 58px;
+  padding: 0 8px 0 0;
+  border: none;
+  border-radius: 8px;
+  overflow: hidden;
+  background: rgba(255, 255, 255, 0.08);
+  color: var(--text-main);
+  font-family: inherit;
+  text-align: left;
+  cursor: pointer;
+}
+.m-quick-tile img {
+  width: 58px;
+  height: 58px;
+  flex: 0 0 58px;
+  object-fit: cover;
+  box-shadow: 4px 0 12px rgba(0, 0, 0, 0.35);
+}
+.m-quick-tile span {
+  font-size: 13px;
+  font-weight: 700;
+  line-height: 1.25;
+  display: -webkit-box;
+  -webkit-line-clamp: 2;
+  -webkit-box-orient: vertical;
+  overflow: hidden;
+}
+
+/* Shelves: just covers and text, like a record store */
+.is-android .shelf-row .shelf-card { flex-basis: 148px; width: 148px; }
+.is-android .shelf-card .card-play-btn { display: none; }
+.is-android .card-cover-wrapper,
+.is-android .card-cover { border-radius: 8px; }
+.is-android .artist-card .card-cover-wrapper,
+.is-android .artist-card .card-cover { border-radius: 50%; }
+.is-android .artist-card .card-title,
+.is-android .artist-card .card-artist { text-align: center; }
+.is-android .card-title { font-size: 13.5px; font-weight: 600; margin-top: 8px; }
+.is-android .card-artist { font-size: 12.5px; color: var(--m-dim); }
+
+/* ── Search: categories before searching ───────────────────────── */
+.is-android #viewSearch .section-title { font-size: 30px; letter-spacing: -0.6px; }
+body.m-browse #viewSearch > :not(.section-header):not(#mBrowse) { display: none !important; }
+body.m-browse #viewSearch .section-header > div:last-child,
+body.m-browse #searchResultsSubtitle { display: none !important; }
+body:not(.m-browse) #mBrowse { display: none; }
+.m-browse-title { font-size: 17px; font-weight: 800; margin: 18px 0 10px; color: var(--text-main); }
+.m-browse-grid {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 10px;
+}
+.m-browse-tile {
+  position: relative;
+  height: 96px;
+  border: none;
+  border-radius: 10px;
+  overflow: hidden;
+  background: var(--tile);
+  color: #fff;
+  font-family: inherit;
+  text-align: left;
+  cursor: pointer;
+}
+.m-browse-tile span {
+  position: absolute;
+  top: 12px;
+  left: 12px;
+  right: 42px;
+  font-size: 15.5px;
+  font-weight: 800;
+  line-height: 1.2;
+  letter-spacing: -0.2px;
+}
+.m-browse-tile::after {
+  content: '';
+  position: absolute;
+  right: -16px;
+  bottom: -12px;
+  width: 64px;
+  height: 64px;
+  border-radius: 8px;
+  background: linear-gradient(135deg, rgba(255, 255, 255, 0.35), rgba(0, 0, 0, 0.25));
+  transform: rotate(24deg);
+  box-shadow: -4px 4px 14px rgba(0, 0, 0, 0.3);
+}
+.m-browse-loading { padding: 40px; display: flex; justify-content: center; }
+.m-browse-empty { color: var(--m-dim); padding: 24px 0; }
+
+/* ── Album, playlist and artist pages ──────────────────────────── */
+.is-android #viewAlbumDetail,
+.is-android #viewPlaylist,
+.is-android #viewArtist { position: relative; }
+.is-android #viewAlbumDetail::before,
+.is-android #viewPlaylist::before,
+.is-android #viewArtist::before {
+  content: '';
+  position: absolute;
+  top: -16px;
+  left: -14px;
+  right: -14px;
+  height: 460px;
+  background: linear-gradient(180deg,
+    color-mix(in srgb, var(--m-hero, var(--m-c1)) 75%, transparent) 0%,
+    color-mix(in srgb, var(--m-hero, var(--m-c1)) 25%, transparent) 55%,
+    transparent 100%);
+  pointer-events: none;
+  transition: background 0.4s ease;
+}
+.is-android #viewAlbumDetail > *,
+.is-android #viewPlaylist > *,
+.is-android #viewArtist > * { position: relative; }
+
+.is-android #viewAlbumDetail .hero-banner,
+.is-android .playlist-hero {
+  background: none !important;
+  border: none !important;
+  box-shadow: none !important;
+  padding: 10px 0 14px !important;
+}
+.is-android #albumDetailCover,
+.is-android .playlist-cover {
+  width: min(64vw, 260px) !important;
+  height: min(64vw, 260px) !important;
+  border-radius: 8px !important;
+  box-shadow: 0 22px 48px rgba(0, 0, 0, 0.55) !important;
+}
+.is-android #albumDetailTitle,
+.is-android .playlist-hero-title {
+  font-size: 24px !important;
+  font-weight: 800 !important;
+  letter-spacing: -0.4px;
+  margin: 2px 0 2px !important;
+}
+.is-android #albumDetailArtist {
+  color: var(--m-accent) !important;
+  font-size: 16px !important;
+  font-weight: 600;
+  margin-bottom: 4px !important;
+}
+.is-android #viewAlbumDetail .lyrics-mode-badge,
+.is-android #viewPlaylist .lyrics-mode-badge,
+.is-android #viewArtist .lyrics-mode-badge {
+  display: inline-block;
+  background: none;
+  border: none;
+  padding: 0;
+  font-size: 11.5px;
+  letter-spacing: 1px;
+  color: var(--m-dim);
+}
+.is-android .playlist-hero-desc { color: var(--m-dim); font-size: 13.5px; }
+
+/* Play + Shuffle side by side, the other actions as small pills below */
+.is-android #viewAlbumDetail .hero-banner > div > div:last-child,
+.is-android .playlist-hero > div > div:last-child,
+.is-android .artist-hero > div > div:last-child {
+  display: flex;
+  flex-wrap: wrap;
+  justify-content: center;
+  gap: 10px !important;
+  margin-top: 14px;
+}
+.is-android #btnPlayFullAlbum,
+.is-android #btnPlayCurrentPlaylist,
+.is-android #btnPlayArtist,
+.is-android .m-shuffle-btn {
+  flex: 1 1 40%;
+  justify-content: center;
+  padding: 13px 16px;
+  font-size: 15px;
+}
+.is-android .m-shuffle-btn { color: var(--m-accent); }
+.is-android #btnSaveCollection,
+.is-android #btnDownloadCollection,
+.is-android #btnEditPlaylist,
+.is-android #btnPlaylistCover,
+.is-android #btnDownloadPlaylist,
+.is-android #btnDeletePlaylist,
+.is-android #btnArtistAllSongs {
+  flex: 0 0 auto;
+  padding: 7px 13px;
+  font-size: 12.5px;
+  background: transparent;
+  border: 1px solid rgba(255, 255, 255, 0.2);
+}
+
+/* Album tracks: numbers instead of repeated covers */
+.is-android #albumTracksList .song-row { grid-template-columns: 30px minmax(0, 1fr) auto; }
+.is-android #albumTracksList .song-cell-index {
+  display: block;
+  grid-column: 1;
+  grid-row: 1 / span 2;
+  align-self: center;
+  text-align: center;
+  color: var(--m-dim);
+  font-size: 14px;
+}
+.is-android #albumTracksList .song-row-play-icon { display: none; }
+.is-android #albumTracksList .song-row > td:nth-child(2) { grid-column: 2; }
+.is-android #albumTracksList .song-table-cover { display: none; }
+.is-android #albumTracksList .song-cell-album { grid-column: 2; padding-left: 4px; }
+.is-android #albumTracksList .song-title-group { padding: 6px 0 20px; }
+.is-android #albumTracksList .song-cell-actions { grid-column: 3; }
+.is-android #albumTracksList .song-row.playing .song-cell-index { color: var(--m-accent); }
+
+/* Artist: a full-width photo that fades into the page, the name over it */
+.is-android .artist-hero {
+  align-items: stretch !important;
+  text-align: left !important;
+  padding: 0 0 12px !important;
+  background: none !important;
+  border: none !important;
+}
+.is-android #artistImage {
+  width: calc(100% + 28px) !important;
+  height: min(100vw, 380px) !important;
+  max-width: none;
+  margin: -16px -14px 0;
+  border-radius: 0 !important;
+  object-fit: cover;
+  box-shadow: none !important;
+  -webkit-mask-image: linear-gradient(to bottom, #000 55%, transparent 100%);
+  mask-image: linear-gradient(to bottom, #000 55%, transparent 100%);
+}
+.is-android .artist-hero > div { margin-top: -84px; }
+.is-android .artist-hero-name {
+  font-size: 38px !important;
+  font-weight: 900;
+  letter-spacing: -1px;
+  text-shadow: 0 4px 18px rgba(0, 0, 0, 0.5);
+}
+.is-android .artist-hero-meta { color: var(--m-dim); }
+.is-android .artist-hero-desc {
+  color: var(--m-dim);
+  font-size: 13.5px;
+  display: -webkit-box;
+  -webkit-line-clamp: 3;
+  -webkit-box-orient: vertical;
+  overflow: hidden;
+}
+.is-android .artist-hero > div > div:last-child { justify-content: flex-start; }
+
+/* ── Song rows ──────────────────────────────────────────────────── */
+.is-android .song-cell-title { font-size: 15.5px; font-weight: 500; }
+.is-android .song-row .song-cell-album { color: var(--m-dim) !important; }
+.is-android .song-row.playing { background: transparent; }
+.is-android .song-row.playing .song-cell-title { color: var(--m-accent); font-weight: 600; }
+/* Animated bars over the cover of the song playing now */
+.is-android .song-cell-info { position: relative; }
+.is-android .song-row.playing .song-cell-info::after {
+  content: '';
+  position: absolute;
+  left: 0;
+  top: 50%;
+  width: 48px;
+  height: 48px;
+  transform: translateY(-50%);
+  border-radius: 8px;
+  box-sizing: border-box;
+  padding: 15px 13px;
+  background:
+    linear-gradient(#fff, #fff) left bottom / 4px 40% no-repeat content-box,
+    linear-gradient(#fff, #fff) center bottom / 4px 80% no-repeat content-box,
+    linear-gradient(#fff, #fff) right bottom / 4px 55% no-repeat content-box,
+    rgba(0, 0, 0, 0.55);
+  animation: m-bars 0.9s ease-in-out infinite alternate;
+}
+.is-android #albumTracksList .song-row.playing .song-cell-info::after { content: none; }
+body.m-paused .song-row.playing .song-cell-info::after { animation-play-state: paused; }
+@keyframes m-bars {
+  0%   { background-size: 4px 35%, 4px 85%, 4px 55%, auto; }
+  33%  { background-size: 4px 90%, 4px 40%, 4px 75%, auto; }
+  66%  { background-size: 4px 55%, 4px 70%, 4px 30%, auto; }
+  100% { background-size: 4px 75%, 4px 30%, 4px 95%, auto; }
+}
+
+/* ── Tab bar ────────────────────────────────────────────────────── */
+.m-tabbar {
+  background: linear-gradient(to top, var(--m-bg) 65%, rgba(10, 10, 12, 0.88));
+  border-top: none;
+}
+.m-tab { color: #8b8b93; font-size: 10.5px; }
+.m-tab svg { width: 26px; height: 26px; padding: 0; background: none !important; }
+.m-tab.active { color: var(--text-main); }
+.m-tab.active[data-view="home"] svg,
+.m-tab.active[data-view="favorites"] svg,
+.m-tab.active[data-menu] svg { fill: currentColor; }
+.m-tab.active[data-view="home"] svg polyline { fill: none; stroke: var(--m-bg); }
+.m-tab.active[data-view="search"] svg,
+.m-tab.active[data-view="downloads"] svg { stroke-width: 2.8; }
+
+/* ── Mini player ────────────────────────────────────────────────── */
+.is-android .player-bar { border-radius: 10px; }
+.is-android .player-cover-wrap { border-radius: 6px; }
+
+/* ── Full player ────────────────────────────────────────────────── */
+/* A grab handle instead of the label */
+.m-player-open .player-bar::before {
+  content: '';
+  top: calc(12px + var(--m-safe-top));
+  left: 50%;
+  right: auto;
+  width: 40px;
+  height: 5px;
+  border-radius: 3px;
+  background: rgba(255, 255, 255, 0.35);
+  transform: translateX(-50%);
+}
+.m-player-open .player-cover-wrap {
+  width: min(86vw, 50vh, 380px);
+  height: min(86vw, 50vh, 380px);
+  border-radius: 12px;
+  transition: transform 0.45s cubic-bezier(0.2, 0.9, 0.3, 1.2);
+}
+body.m-player-open.m-paused .player-cover-wrap { transform: scale(0.84); }
+/* Title and artist on the left, like and download on the right */
+.m-player-open .player-track-info {
+  grid-template-columns: minmax(0, 1fr) auto auto;
+  justify-items: stretch;
+  align-items: center;
+  column-gap: 4px;
+}
+.m-player-open .player-cover-wrap { grid-column: 1 / -1; justify-self: center; }
+.m-player-open .player-text { grid-column: 1; text-align: left; }
+.m-player-open #btnPlayerLike { grid-column: 2; }
+.m-player-open #btnPlayerDownload { grid-column: 3; }
+.m-player-open .player-title {
+  font-size: 22px;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+.m-player-open .player-artist { font-size: 17px; color: rgba(255, 255, 255, 0.7); }
+/* Progress with the times underneath */
+.m-player-open .player-progress-row {
+  display: grid;
+  grid-template-columns: 1fr 1fr;
+  grid-template-areas: "bar bar" "cur tot";
+  row-gap: 6px;
+}
+.m-player-open #progressTrackWrap { grid-area: bar; width: 100%; }
+.m-player-open #timeCurrent { grid-area: cur; text-align: left; }
+.m-player-open #timeTotal { grid-area: tot; text-align: right; }
+.m-player-open .progress-track-bg { height: 6px; border-radius: 3px; }
+.m-player-open .progress-fill { border-radius: 3px; }
+/* Controls: solid previous / next, small shuffle and repeat */
+.m-player-open #btnPrev svg,
+.m-player-open #btnNext svg { width: 34px; height: 34px; fill: currentColor; }
+.m-player-open #btnShuffle svg,
+.m-player-open #btnRepeat svg { width: 21px; height: 21px; }
+.m-player-open .btn-control-play { width: 76px; height: 76px; }
+/* Tools as plain icons */
+.m-player-open .btn-tool { background: none; color: rgba(255, 255, 255, 0.75); }
+.m-player-open .btn-tool.active { color: var(--m-accent); }
+
+/* ── Settings: grouped cards ───────────────────────────────────── */
+.is-android .settings-group {
+  background: var(--m-surface);
+  border: none;
+  border-radius: 16px;
+  padding: 18px 16px;
+  margin-bottom: 14px;
+}
+.is-android .settings-title { font-size: 16px; font-weight: 700; }
+.is-android .settings-desc { color: var(--m-dim); font-size: 13.5px; line-height: 1.45; }
+
+/* ── Light theme counterparts ──────────────────────────────────── */
+body.theme-light .m-chip,
+.is-android body.theme-light .btn-secondary { background: rgba(0, 0, 0, 0.07); }
+body.theme-light .m-quick-tile { background: rgba(0, 0, 0, 0.05); }
+body.theme-light .m-tabbar { background: linear-gradient(to top, #f4f4f8 65%, rgba(244, 244, 248, 0.9)); }
+body.theme-light .settings-group { background: #fff; }
+.is-android .artist-hero { overflow: visible !important; border-radius: 0 !important; }
+.m-player-open #timeCurrent { justify-self: start; }
+.m-player-open #timeTotal { justify-self: end; }
+.m-player-open .player-title {
+  white-space: normal;
+  display: -webkit-box;
+  -webkit-line-clamp: 2;
+  -webkit-box-orient: vertical;
+  line-height: 1.2;
+}
+
+/* ════════════════════════════════════════════════════════════════
+   Brand color: the logo's red-orange (tools/make_icons.py, #E8432B)
+   ════════════════════════════════════════════════════════════════ */
+.is-android {
+  --m-brand: #E8432B;
+  --m-accent: #FF8A66;
+  --m-grad: linear-gradient(135deg, #FF7A45 0%, #E8432B 55%, #C42A36 100%);
+}
+.is-android .btn-primary { box-shadow: 0 8px 22px rgba(232, 67, 43, 0.35); }
+.is-android .m-tab.active { color: #fff; }
+
+/* The drawer shows the app icon itself (it carries its own background) */
+.m-drawer-logo,
+.is-android .m-drawer-logo {
+  background: none;
+  box-shadow: 0 8px 20px rgba(232, 67, 43, 0.35);
+  border-radius: 12px;
+  overflow: hidden;
+}
+.m-drawer-logo svg { width: 46px; height: 46px; }

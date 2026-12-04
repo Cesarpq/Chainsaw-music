@@ -100,10 +100,9 @@ body {
 }
 
 .brand-icon {
-  width: 20px;
-  height: 20px;
-  fill: url(#brandGrad);
-  filter: drop-shadow(0 0 6px var(--accent-glow));
+  width: 22px;
+  height: 22px;
+  flex-shrink: 0;
 }
 
 .titlebar-search {
@@ -1277,4 +1276,11 @@ body.mini-mode .player-right {
   height: 1px;
   margin: 4px 6px;
   background: var(--border-subtle);
+}
+
+/* Recently played: albums / songs switch */
+.recent-mode-bar {
+  display: flex;
+  gap: 8px;
+  margin: 0 0 18px;
 }
