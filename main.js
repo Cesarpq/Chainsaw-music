@@ -727,6 +727,7 @@ function createWindow() {
     frame: false,
     backgroundColor: '#0a0a0d',
     titleBarStyle: 'hidden',
+    icon: path.join(__dirname, 'src', 'assets', 'icon.png'),
     show: false,
     webPreferences: {
       preload: path.join(__dirname, 'preload.js'),
@@ -855,7 +856,7 @@ function updateTray() {
 }
 
 function createTray() {
-  const icon = nativeImage.createFromPath(path.join(__dirname, 'src', 'assets', 'default-cover.png')).resize({ width: 16, height: 16 });
+  const icon = nativeImage.createFromPath(path.join(__dirname, 'src', 'assets', 'tray.png')).resize({ width: 16, height: 16 });
   tray = new Tray(icon);
   tray.on('click', showMainWindow);
   updateTray();
