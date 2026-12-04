@@ -1,0 +1,9 @@
+﻿{
+  "appId": "com.chainsawmusic.app",
+  "appName": "Chainsaw Music",
+  "webDir": "www",
+  "android": {
+    "allowMixedContent": false,
+    "captureInput": false
+  }
+}

@@ -1,0 +1,18 @@
+{
+  "name": "chainsaw-music-mobile",
+  "version": "1.0.0",
+  "private": true,
+  "description": "Chainsaw Music para Android (Capacitor + Chaquopy)",
+  "scripts": {
+    "build:web": "node scripts/build-web.js",
+    "sync": "node scripts/build-web.js && npx cap sync android",
+    "apk": "node scripts/build-web.js && npx cap sync android && cd android && .\\gradlew.bat assembleDebug"
+  },
+  "dependencies": {
+    "@capacitor/android": "8.6.2",
+    "@capacitor/core": "8.6.2"
+  },
+  "devDependencies": {
+    "@capacitor/cli": "8.6.2"
+  }
+}
