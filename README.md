@@ -83,7 +83,7 @@ Puedes iniciarla de dos formas:
 1. **Doble clic:** Ejecuta el archivo `iniciar-chainsaw-music.bat`.
 2. **Desde la terminal:**
    ```powershell
-   cd "C:\Users\Cesar\.gemini\antigravity\scratch\aura-music"
+   cd "C:\Users\Cesar\.gemini\antigravity\scratch\chainsaw-music"
    npm.cmd start
    ```
 
