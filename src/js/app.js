@@ -2967,6 +2967,7 @@ class ChainsawApp {
         const existingPaths = new Set(this.localLibrary.map(s => s.path));
         const newSongs = songs.filter(s => !existingPaths.has(s.path));
         this.localLibrary.push(...newSongs);
+        this._restoreLocalCovers(songs);
 
         if (!this.userData.scannedFolders.includes(folderPath)) {
           this.userData.scannedFolders.push(folderPath);
@@ -3921,15 +3922,54 @@ class ChainsawApp {
         if (!songs) continue;
         const existingPaths = new Set(this.localLibrary.map(s => s.path));
         this.localLibrary.push(...songs.filter(s => !existingPaths.has(s.path)));
+        this._restoreLocalCovers(songs);
         this._updateBadges();
         if (this.activeView === 'local') this._renderLocalMusic();
       } catch (e) {}
     }
   }
 
+  // Embedded covers of local files (data: URLs) are not saved in the library (see
+  // _persistableUserData): they come back from the files when the folders are scanned
+  _restoreLocalCovers(scanned) {
+    const coverByPath = new Map();
+    (scanned || []).forEach(s => { if (s && s.path && s.cover) coverByPath.set(s.path, s.cover); });
+    if (coverByPath.size === 0) return;
+    let currentChanged = false;
+    const fill = (s) => {
+      if (!s || !s.isLocal || s.cover || !coverByPath.has(s.path)) return;
+      s.cover = coverByPath.get(s.path);
+      if (s === this.currentTrack) currentChanged = true;
+    };
+    [this.userData.favorites, this.userData.history, this.userData.downloads,
+      ...(this.userData.playlists || []).map(p => p && p.songs)]
+      .forEach(list => (Array.isArray(list) ? list : []).forEach(fill));
+    (this.queue || []).forEach(fill);
+    if (currentChanged) this._updatePlayerMetadata(this.currentTrack);
+  }
+
+  // The library as it is saved: embedded covers of local files are left out, since
+  // they can weigh hundreds of KB each and the library is rewritten often
+  _persistableUserData() {
+    const strip = (s) => (s && typeof s.cover === 'string' && s.cover.startsWith('data:'))
+      ? { ...s, cover: null }
+      : s;
+    const list = (value) => (Array.isArray(value) ? value.map(strip) : value);
+    const data = this.userData;
+    return {
+      ...data,
+      favorites: list(data.favorites),
+      history: list(data.history),
+      downloads: list(data.downloads),
+      playlists: Array.isArray(data.playlists)
+        ? data.playlists.map(p => (p && Array.isArray(p.songs) ? { ...p, songs: p.songs.map(strip) } : p))
+        : data.playlists
+    };
+  }
+
   async _saveUserData() {
     try {
-      await window.chainsawAPI?.saveUserData(this.userData);
+      await window.chainsawAPI?.saveUserData(this._persistableUserData());
     } catch (e) {
       console.error('Failed saving user data:', e);
     }

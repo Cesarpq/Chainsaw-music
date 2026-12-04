@@ -556,10 +556,13 @@ function resolveWithDaemon(videoId) {
   });
 }
 
+// One-shot runs start a whole Python process: a hung yt-dlp is killed after this long
+const ONE_SHOT_TIMEOUT_MS = 90 * 1000;
+
 function resolveWithOneShot(videoId) {
   return new Promise((resolve, reject) => {
     const scriptPath = path.join(__dirname, 'stream_resolver.py');
-    execFile('python', [scriptPath, videoId], { windowsHide: true }, (err, stdout) => {
+    execFile('python', [scriptPath, videoId], { windowsHide: true, timeout: ONE_SHOT_TIMEOUT_MS }, (err, stdout) => {
       if (err) return reject(err);
       try {
         const jsonLines = stdout.split('\n').map(l => l.trim()).filter(l => l.startsWith('{') && l.endsWith('}'));
@@ -580,10 +583,22 @@ function resolveWithOneShot(videoId) {
   });
 }
 
-// Offline Track Downloader
+// Offline Track Downloader. A song already being downloaded shares that download, so
+// two runs never write the same file.
+const DOWNLOAD_TIMEOUT_MS = 15 * 60 * 1000;
+const inFlightDownloads = new Map(); // videoId -> Promise of the download already running
+
 function downloadTrack(song) {
+  const videoId = song.videoId || song.id;
+  const running = inFlightDownloads.get(videoId);
+  if (running) return running;
+  const promise = startDownload(videoId).finally(() => inFlightDownloads.delete(videoId));
+  inFlightDownloads.set(videoId, promise);
+  return promise;
+}
+
+function startDownload(videoId) {
   return new Promise((resolve, reject) => {
-    const videoId = song.videoId || song.id;
     if (!videoId) return reject(new Error('ID de video inválido'));
 
     ensureStorage();
@@ -593,12 +608,14 @@ function downloadTrack(song) {
     }
 
     const currentId = ++requestId;
+    // A slow download is not retried with a one-shot run: both would write the same
+    // file. The daemon keeps working; only a download that never ends is given up on.
     const timeout = setTimeout(() => {
       if (pendingRequests.has(currentId)) {
         pendingRequests.delete(currentId);
-        downloadWithOneShot(videoId).then(resolve).catch(reject);
+        reject(new Error('La descarga tardó demasiado'));
       }
-    }, 45000);
+    }, DOWNLOAD_TIMEOUT_MS);
 
     pendingRequests.set(currentId, {
       videoId,
@@ -630,7 +647,7 @@ function downloadTrack(song) {
 function downloadWithOneShot(videoId) {
   return new Promise((resolve, reject) => {
     const scriptPath = path.join(__dirname, 'stream_resolver.py');
-    execFile('python', [scriptPath, '--download', videoId, downloadsPath], { windowsHide: true }, (err, stdout) => {
+    execFile('python', [scriptPath, '--download', videoId, downloadsPath], { windowsHide: true, timeout: DOWNLOAD_TIMEOUT_MS }, (err, stdout) => {
       if (err) return reject(err);
       try {
         const jsonLines = stdout.split('\n').map(l => l.trim()).filter(l => l.startsWith('{') && l.endsWith('}'));
@@ -678,11 +695,55 @@ async function scanDirectory(dirPath, fileList = []) {
   return fileList;
 }
 
+// IDs of local songs: a hash of the whole path. The former IDs kept only the end of
+// the path, so songs with the same file name in different folders could share one.
+const localSongId = (filePath) => 'local_' + crypto.createHash('sha1').update(normalizePath(filePath)).digest('hex').slice(0, 16);
+const legacyLocalSongId = (filePath) => 'local_' + Buffer.from(filePath).toString('base64').replace(/[^a-zA-Z0-9]/g, '').slice(-16);
+
+// Gives local songs saved with a former ID their new one, in every list and in the
+// listening stats. Done in place; returns the library.
+function migrateLocalSongIds(library) {
+  if (!library || typeof library !== 'object') return library;
+  const isLegacy = (s) => s && typeof s === 'object' && s.isLocal && typeof s.path === 'string' && s.path &&
+    typeof s.id === 'string' && s.id === legacyLocalSongId(s.path);
+  const fix = (s) => {
+    if (isLegacy(s)) s.id = localSongId(s.path);
+  };
+  const lists = [library.favorites, library.history, library.downloads,
+    ...(Array.isArray(library.playlists) ? library.playlists.map(p => p && p.songs) : [])];
+  lists.forEach(list => (Array.isArray(list) ? list : []).forEach(fix));
+
+  const stats = library.stats;
+  if (stats && typeof stats === 'object' && stats.songs && typeof stats.songs === 'object') {
+    const renamed = new Map();
+    for (const [oldId, song] of Object.entries(stats.songs)) {
+      if (!isLegacy(song) || song.id !== oldId) continue;
+      const newId = localSongId(song.path);
+      song.id = newId;
+      if (!stats.songs[newId]) stats.songs[newId] = song;
+      delete stats.songs[oldId];
+      renamed.set(oldId, newId);
+    }
+    if (renamed.size && stats.months && typeof stats.months === 'object') {
+      for (const bucket of Object.values(stats.months)) {
+        const plays = bucket && bucket.plays;
+        if (!plays || typeof plays !== 'object') continue;
+        for (const [oldId, newId] of renamed) {
+          if (!Object.prototype.hasOwnProperty.call(plays, oldId)) continue;
+          plays[newId] = (Number(plays[newId]) || 0) + (Number(plays[oldId]) || 0);
+          delete plays[oldId];
+        }
+      }
+    }
+  }
+  return library;
+}
+
 async function extractAudioMetadata(filePath) {
   const stats = await fs.promises.stat(filePath);
   const baseName = path.basename(filePath, path.extname(filePath));
   let meta = {
-    id: 'local_' + Buffer.from(filePath).toString('base64').replace(/[^a-zA-Z0-9]/g, '').slice(-16),
+    id: localSongId(filePath),
     isLocal: true,
     path: filePath,
     title: baseName,
@@ -969,7 +1030,7 @@ handleIpc('import-library', async () => {
   }
   const library = parsed && typeof parsed === 'object' && parsed.library ? parsed.library : parsed;
   if (!library || typeof library !== 'object' || Array.isArray(library)) throw new Error('No es una biblioteca de Chainsaw Music');
-  return library;
+  return migrateLocalSongIds(library);
 });
 
 // ── Import playlists from other services and from files ─────────
@@ -1347,7 +1408,7 @@ function searchMusicWithDaemon(query, filter = 'songs') {
 function searchMusicWithOneShot(query, filter = 'songs') {
   return new Promise((resolve, reject) => {
     const scriptPath = path.join(__dirname, 'stream_resolver.py');
-    execFile('python', [scriptPath, '--search', query, filter], { windowsHide: true }, (err, stdout) => {
+    execFile('python', [scriptPath, '--search', query, filter], { windowsHide: true, timeout: ONE_SHOT_TIMEOUT_MS }, (err, stdout) => {
       if (err) return reject(err);
       try {
         const jsonLines = stdout.split('\n').map(l => l.trim()).filter(l => l.startsWith('{') && l.endsWith('}'));
@@ -1400,7 +1461,7 @@ function getAlbumWithDaemon(browseId) {
 function getAlbumWithOneShot(browseId) {
   return new Promise((resolve, reject) => {
     const scriptPath = path.join(__dirname, 'stream_resolver.py');
-    execFile('python', [scriptPath, '--album', browseId], { windowsHide: true }, (err, stdout) => {
+    execFile('python', [scriptPath, '--album', browseId], { windowsHide: true, timeout: ONE_SHOT_TIMEOUT_MS }, (err, stdout) => {
       if (err) return reject(err);
       try {
         const jsonLines = stdout.split('\n').map(l => l.trim()).filter(l => l.startsWith('{') && l.endsWith('}'));
@@ -1453,7 +1514,7 @@ function daemonCall(action, params = {}, timeoutMs = 20000) {
 function oneShotCall(payload) {
   return new Promise((resolve, reject) => {
     const scriptPath = path.join(__dirname, 'stream_resolver.py');
-    execFile('python', [scriptPath, '--request', JSON.stringify(payload)], { windowsHide: true, maxBuffer: 32 * 1024 * 1024 }, (err, stdout) => {
+    execFile('python', [scriptPath, '--request', JSON.stringify(payload)], { windowsHide: true, timeout: ONE_SHOT_TIMEOUT_MS, maxBuffer: 32 * 1024 * 1024 }, (err, stdout) => {
       if (err) return reject(err);
       try {
         const jsonLines = stdout.split('\n').map(l => l.trim()).filter(l => l.startsWith('{') && l.endsWith('}'));
@@ -1636,7 +1697,7 @@ handleIpc('load-user-data', async () => {
   try {
     const saved = await readLibraryFile();
     if (saved) {
-      result = { ...result, ...saved };
+      result = { ...result, ...migrateLocalSongIds(saved) };
       if (!result.downloads) result.downloads = [];
       // Forget downloads whose file was removed outside the app
       result.downloads = result.downloads.filter(d => !d.path || fs.existsSync(d.path));

@@ -1,6 +1,7 @@
 package com.chainsawmusic.app;
 
 import android.app.PendingIntent;
+import android.content.ComponentName;
 import android.content.Context;
 import android.content.Intent;
 import android.os.Handler;
@@ -23,8 +24,11 @@ import androidx.media3.exoplayer.ExoPlayer;
 import androidx.media3.exoplayer.audio.AudioSink;
 import androidx.media3.exoplayer.audio.DefaultAudioSink;
 import androidx.media3.exoplayer.source.DefaultMediaSourceFactory;
+import androidx.media3.session.MediaController;
 import androidx.media3.session.MediaSession;
 import androidx.media3.session.MediaSessionService;
+import androidx.media3.session.SessionToken;
+import com.google.common.util.concurrent.ListenableFuture;
 import java.util.ArrayList;
 import java.util.List;
 
@@ -56,6 +60,8 @@ public class PlaybackService extends MediaSessionService {
     private static volatile PlaybackService instance;
     static volatile Events events;
     private static final List<Runnable> pending = new ArrayList<>();
+    /** The app's own connection to the session: it keeps the service bound while in use. */
+    private static ListenableFuture<MediaController> connection;
 
     // Settings the page may change before the service exists
     static volatile float speed = 1f;
@@ -92,8 +98,45 @@ public class PlaybackService extends MediaSessionService {
                 return;
             }
             pending.add(task);
-            context.startService(new Intent(context, PlaybackService.class));
+            connect(context.getApplicationContext());
         });
+    }
+
+    /**
+     * Creates the service. Binding to it through a MediaController is allowed from the
+     * background (startService is not on Android 8+, e.g. when the page asks for the next
+     * song with the screen off after the system stopped an idle service) and keeps it
+     * alive while the app uses it. Main thread only.
+     */
+    private static void connect(Context context) {
+        if (connection != null && connection.isDone() && !isConnected(connection)) {
+            MediaController.releaseFuture(connection);
+            connection = null;
+        }
+        if (connection == null) {
+            SessionToken token = new SessionToken(context, new ComponentName(context, PlaybackService.class));
+            connection = new MediaController.Builder(context, token).buildAsync();
+        }
+        try {
+            context.startService(new Intent(context, PlaybackService.class));
+        } catch (IllegalStateException | SecurityException e) {
+            // Not allowed in the background: the binding above creates the service
+        }
+    }
+
+    private static boolean isConnected(ListenableFuture<MediaController> future) {
+        try {
+            return future.get().isConnected();
+        } catch (Exception e) {
+            return false;
+        }
+    }
+
+    private static void disconnect() {
+        if (connection != null) {
+            MediaController.releaseFuture(connection);
+            connection = null;
+        }
     }
 
     static @Nullable PlaybackService get() {
@@ -214,11 +257,58 @@ public class PlaybackService extends MediaSessionService {
                     || super.isCommandAvailable(command);
             }
 
-            @Override public void seekToNext() { command("next"); }
-            @Override public void seekToNextMediaItem() { command("next"); }
-            @Override public void seekToPrevious() { command("prev"); }
-            @Override public void seekToPreviousMediaItem() { command("prev"); }
+            @Override public void seekToNext() { nextFromSession(); }
+            @Override public void seekToNextMediaItem() { nextFromSession(); }
+            @Override public void seekToPrevious() { previousFromSession(); }
+            @Override public void seekToPreviousMediaItem() { previousFromSession(); }
         };
+    }
+
+    // ── Next / previous from the notification, lock screen or headset ──
+    // While the music is paused the service is no longer in the foreground and Android
+    // may freeze the page, so a command sent to it would wait until playback resumed.
+    // The service therefore moves on by itself when it can, and otherwise plays silently
+    // for a moment so the page runs and can answer.
+
+    private static final long WAKE_PAGE_MS = 4000;
+
+    private void nextFromSession() {
+        String id = nextId;
+        if (nextItem != null && skipToPrepared(id) >= 0) {
+            ExoPlayer p = decks[active];
+            p.setVolume(volume * sleepFactor);
+            p.play();
+            advanced(id); // the page follows as after a song that ended
+            return;
+        }
+        wakePageFor("next");
+    }
+
+    private void previousFromSession() {
+        ExoPlayer p = decks[active];
+        if (p.getCurrentPosition() > 3000) { // same rule as the page: restart the song
+            p.seekTo(0);
+            return;
+        }
+        wakePageFor("prev");
+    }
+
+    private void wakePageFor(String c) {
+        ExoPlayer p = decks[active];
+        if (p.isPlaying() || p.getMediaItemCount() == 0) {
+            command(c);
+            return;
+        }
+        final int before = loadId;
+        finishFade();
+        p.setVolume(0f);
+        play(); // playing brings the service, and the page with it, back to the foreground
+        command(c);
+        main.postDelayed(() -> {
+            if (loadId != before) return; // the page loaded another song
+            decks[active].pause();
+            applyVolume();
+        }, WAKE_PAGE_MS);
     }
 
     /** Only the deck that plays holds audio focus (calls and other apps pause it). */
@@ -322,6 +412,7 @@ public class PlaybackService extends MediaSessionService {
             nextId = null;
             loadId++;
             decks[active].seekToNextMediaItem(); // the finished song is dropped in onMediaItemTransition
+            decks[active].setVolume(volume * sleepFactor); // it may have been silenced to wake the page
             decks[active].play();
         }
         notifyState();
@@ -490,12 +581,14 @@ public class PlaybackService extends MediaSessionService {
             p.stop();
             p.clearMediaItems();
         }
+        disconnect(); // a bound service would not stop
         stopSelf();
     }
 
     @Override
     public void onDestroy() {
         instance = null;
+        disconnect();
         main.removeCallbacks(ticker);
         if (session != null) {
             session.release();

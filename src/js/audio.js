@@ -663,7 +663,9 @@ class AudioEngine {
       const arrayBuffer = await response.arrayBuffer();
       if (normId !== this._normRequestId) return;
 
-      const offlineCtx = new OfflineAudioContext(1, 44100 * 5, 44100);
+      // The first MB holds about a minute of audio. Up to 30 s of it are mixed to mono.
+      const sampleRate = 44100;
+      const offlineCtx = new OfflineAudioContext(1, sampleRate * 30, sampleRate);
       const audioBuffer = await offlineCtx.decodeAudioData(arrayBuffer.slice(0));
 
       const bufSrc = offlineCtx.createBufferSource();
@@ -674,15 +676,29 @@ class AudioEngine {
       const rendered = await offlineCtx.startRendering();
       if (normId !== this._normRequestId) return;
       const channelData = rendered.getChannelData(0);
+      const available = Math.min(channelData.length, Math.ceil(audioBuffer.duration * sampleRate));
 
+      // Loudness of the first 15 s that have sound, in 50 ms blocks: silence and quiet
+      // gaps (below -50 dBFS) are skipped, so a soft or silent intro isn't over-boosted
+      // (the same measurement as the Android player's NormalizerProcessor)
+      const block = Math.round(sampleRate * 0.05);
+      const gate = 0.00316; // -50 dBFS
+      const wanted = sampleRate * 15;
       let sumSq = 0;
-      for (let i = 0; i < channelData.length; i++) sumSq += channelData[i] * channelData[i];
-      const rms = Math.sqrt(sumSq / channelData.length);
+      let counted = 0;
+      for (let start = 0; start + block <= available && counted < wanted; start += block) {
+        let blockSq = 0;
+        for (let i = start; i < start + block; i++) blockSq += channelData[i] * channelData[i];
+        if (Math.sqrt(blockSq / block) < gate) continue;
+        sumSq += blockSq;
+        counted += block;
+      }
 
-      if (rms < 0.0001) {
-        this._rampPreamp(1.0); // Silent start: don't keep the previous song's gain
+      if (counted < sampleRate) {
+        this._rampPreamp(1.0); // Under a second of sound: don't keep the previous song's gain
         return;
       }
+      const rms = Math.sqrt(sumSq / counted);
 
       const dbRms = 20 * Math.log10(rms);
       const gainDb = this._normTarget - dbRms;
@@ -690,6 +706,8 @@ class AudioEngine {
 
       this._rampPreamp(gainLinear);
     } catch (e) {
+      // Usually the start of the file could not be decoded: the song plays at normal level
+      console.warn('Normalization skipped:', e && e.message ? e.message : e);
       if (normId === this._normRequestId) this._rampPreamp(1.0);
     }
   }
