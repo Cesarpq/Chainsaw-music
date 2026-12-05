@@ -65,6 +65,7 @@ contextBridge.exposeInMainWorld('chainsawAPI', {
   // Local Music
   selectFolderDialog: () => ipcRenderer.invoke('select-folder-dialog'),
   scanFolder: (folderPath) => ipcRenderer.invoke('scan-folder', folderPath),
+  forgetFolder: (folderPath) => ipcRenderer.invoke('forget-folder', folderPath),
 
   // Persistent User Data (Library, Playlists, Settings)
   loadUserData: () => ipcRenderer.invoke('load-user-data'),

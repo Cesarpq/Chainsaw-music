@@ -34,7 +34,6 @@ import java.util.regex.Pattern;
  * The Android counterpart of the desktop app's chainsaw-media:// protocol, under the page's
  * own origin (https://localhost/_chainsaw/...):
  *  - /_chainsaw/local?p=   audio from the downloads folder or from music folders the user picked
- *  - /_chainsaw/remote?u=  YouTube audio streams (googlevideo.com only), with Range support
  *  - /_chainsaw/cover?u=   cover images, from the disk cache when available
  * Cover images the page loads straight from YouTube's image servers go through the
  * same cache, so covers keep showing without internet.
@@ -43,7 +42,6 @@ public class ChainsawWebViewClient extends BridgeWebViewClient {
 
     static final String USER_AGENT =
         "Mozilla/5.0 (Linux; Android 14) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/140.0 Mobile Safari/537.36";
-    private static final Pattern REMOTE_HOST = Pattern.compile("(^|\\.)googlevideo\\.com$", Pattern.CASE_INSENSITIVE);
     static final Pattern COVER_HOST = Pattern.compile("(^|\\.)(ytimg\\.com|googleusercontent\\.com|ggpht\\.com)$", Pattern.CASE_INSENSITIVE);
     private static final Pattern RANGE = Pattern.compile("^bytes=(\\d*)-(\\d*)$");
     private static final long COVER_MAX_BYTES = 5L * 1024 * 1024;
@@ -86,7 +84,6 @@ public class ChainsawWebViewClient extends BridgeWebViewClient {
                     return text(403, "Forbidden");
                 }
                 if (path.equals("/_chainsaw/local")) return serveLocal(url.getQueryParameter("p"), request);
-                if (path.equals("/_chainsaw/remote")) return proxyRemote(url.getQueryParameter("u"), request);
                 if (path.equals("/_chainsaw/cover")) return serveCover(url.getQueryParameter("u"));
             } else if ("https".equals(url.getScheme()) && COVER_HOST.matcher(host).find() && isImageRequest(request)) {
                 return serveCover(url.toString());
@@ -183,40 +180,6 @@ public class ChainsawWebViewClient extends BridgeWebViewClient {
         }
     }
 
-    // ── YouTube audio streams ──────────────────────────────────────
-    private WebResourceResponse proxyRemote(String target, WebResourceRequest request) throws IOException {
-        if (target == null) return text(400, "Bad request");
-        Uri uri = Uri.parse(target);
-        if (!"https".equals(uri.getScheme()) || uri.getHost() == null || !REMOTE_HOST.matcher(uri.getHost()).find()) {
-            return text(403, "Forbidden");
-        }
-        HttpURLConnection conn = (HttpURLConnection) new URL(target).openConnection();
-        conn.setInstanceFollowRedirects(false);
-        conn.setConnectTimeout(15000);
-        conn.setReadTimeout(30000);
-        conn.setRequestProperty("User-Agent", USER_AGENT);
-        String range = request.getRequestHeaders().get("Range");
-        if (range != null) conn.setRequestProperty("Range", range);
-        int status = conn.getResponseCode();
-        if (status >= 300 && status < 400) {
-            // Stream servers redirect between themselves: follow only to another stream server
-            String location = conn.getHeaderField("Location");
-            conn.disconnect();
-            if (location == null) return text(502, "Bad gateway");
-            return proxyRemote(new URL(new URL(target), location).toString(), request);
-        }
-        Map<String, String> headers = baseHeaders();
-        for (String name : new String[] { "Content-Type", "Content-Length", "Content-Range", "Accept-Ranges" }) {
-            String value = conn.getHeaderField(name);
-            if (value != null) headers.put(name, value);
-        }
-        String mime = conn.getContentType() == null ? "audio/mp4" : conn.getContentType().split(";")[0].trim();
-        InputStream body = status >= 400 ? conn.getErrorStream() : conn.getInputStream();
-        if (body == null) body = new ByteArrayInputStream(new byte[0]);
-        String reason = conn.getResponseMessage() == null || conn.getResponseMessage().isEmpty() ? "OK" : conn.getResponseMessage();
-        return new WebResourceResponse(mime, null, status, reason, headers, body);
-    }
-
     // ── Cover cache ────────────────────────────────────────────────
     static File coverCacheDir(Context context) {
         return new File(context.getCacheDir(), "cover-cache");
@@ -239,16 +202,8 @@ public class ChainsawWebViewClient extends BridgeWebViewClient {
             }
         }
         try {
-            HttpURLConnection conn = (HttpURLConnection) new URL(target).openConnection();
-            conn.setConnectTimeout(15000);
-            conn.setReadTimeout(20000);
-            conn.setRequestProperty("User-Agent", USER_AGENT);
-            int status = conn.getResponseCode();
-            if (status != 200) {
-                conn.disconnect();
-                return text(status, "Error");
-            }
-            byte[] data = readAll(conn.getInputStream(), COVER_MAX_BYTES);
+            byte[] data = downloadCover(target);
+            if (data == null) return text(502, "Error");
             if (imageType(data) != null) {
                 File dir = coverCacheDir(context);
                 dir.mkdirs();
@@ -262,6 +217,36 @@ public class ChainsawWebViewClient extends BridgeWebViewClient {
         } catch (IOException e) {
             return text(504, "Sin conexión");
         }
+    }
+
+    /**
+     * Downloads a cover. Redirects are followed by hand, and only to another cover
+     * server, so a cover link can never make the app request another host. Returns null
+     * when the server answers with an error.
+     */
+    private static byte[] downloadCover(String target) throws IOException {
+        String current = target;
+        for (int hop = 0; hop < 4; hop++) {
+            URL url = new URL(current);
+            if (!"https".equals(url.getProtocol()) || !COVER_HOST.matcher(url.getHost()).find()) return null;
+            HttpURLConnection conn = (HttpURLConnection) url.openConnection();
+            try {
+                conn.setInstanceFollowRedirects(false);
+                conn.setConnectTimeout(15000);
+                conn.setReadTimeout(20000);
+                conn.setRequestProperty("User-Agent", USER_AGENT);
+                int status = conn.getResponseCode();
+                if (status >= 300 && status < 400 && conn.getHeaderField("Location") != null) {
+                    current = new URL(url, conn.getHeaderField("Location")).toString();
+                    continue;
+                }
+                if (status != 200) return null;
+                return readAll(conn.getInputStream(), COVER_MAX_BYTES);
+            } finally {
+                conn.disconnect();
+            }
+        }
+        return null;
     }
 
     /** Keeps the cover cache under its limit, removing the covers unused for longest. */

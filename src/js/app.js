@@ -3,6 +3,9 @@
  * High-performance orchestrator for streaming, offline downloads, local library, playlists, and UI.
  */
 
+// Library changes made within this time are saved together
+const SAVE_DELAY_MS = 1000;
+
 // A song paused for longer than this gets a fresh stream link when it resumes
 const STALE_STREAM_PAUSE_MS = 60 * 60 * 1000;
 
@@ -161,6 +164,7 @@ class ChainsawApp {
     this._initVisualizer();
     this._initLyrics();
     this._setupWindowControls();
+    this._setupSaveFlush();
     this._setupNavigation();
     this._setupSearch();
     this._setupPlayerUI();
@@ -961,22 +965,34 @@ class ChainsawApp {
   }
 
   // mode: null | 'downloads' (delete-file button) | 'playlist' (remove-from-playlist button)
+  // Song tables can hold thousands of rows (a big local library): the first rows are
+  // drawn at once and the rest in batches on the next frames, and the table has one set
+  // of listeners instead of two per row.
   _renderSongTable(tbodyId, songList, mode = null) {
     const isDownloadsView = mode === 'downloads';
     const tbody = document.getElementById(tbodyId);
     if (!tbody) return;
+    tbody._renderToken = (tbody._renderToken || 0) + 1;
+    tbody._onRowMove = null; // drag and drop is enabled again by _enableRowReorder when allowed
 
     if (!songList || songList.length === 0) {
+      tbody._songTable = null;
       tbody.innerHTML = `<tr><td colspan="5" style="text-align: center; padding: 30px; color: var(--text-dim);">No hay canciones disponibles</td></tr>`;
       return;
     }
 
-    tbody.innerHTML = songList.map((song, index) => {
+    const keyOf = (s) => s && (s.id || s.videoId);
+    const favIds = new Set((this.userData.favorites || []).map(keyOf));
+    const dlIds = new Set((this.userData.downloads || []).map(keyOf));
+    const current = this.audio.currentTrack;
+    const playingId = current ? (current.id || current.videoId) : null;
+
+    const rowHtml = (song, index) => {
       const id = song.id || song.videoId;
-      const isFav = this.userData.favorites.some(f => (f.id || f.videoId) === id);
-      const isDownloaded = this.userData.downloads?.some(d => (d.id || d.videoId) === id);
+      const isFav = favIds.has(id);
+      const isDownloaded = dlIds.has(id);
       const isDownloading = this.downloadingIds.has(id);
-      const isPlaying = this.audio.currentTrack && (this.audio.currentTrack.id || this.audio.currentTrack.videoId) === id;
+      const isPlaying = playingId !== null && playingId === id;
       const coverUrl = song.cover || song.thumbnail || 'assets/default-cover.svg';
       const cleanArtist = this.cleanArtistName(song.artist, song.title);
       const durationStr = song.durationStr || (song.duration ? this.formatSeconds(song.duration) : '');
@@ -1036,45 +1052,70 @@ class ChainsawApp {
           </td>
         </tr>
       `;
-    }).join('');
+    };
 
-    const rows = tbody.querySelectorAll('.song-row');
-    const menuContext = { list: songList, mode, playlistId: this.selectedPlaylistId };
-    rows.forEach(row => {
-      row.addEventListener('contextmenu', (e) => {
-        e.preventDefault();
-        const idx = parseInt(row.getAttribute('data-index'), 10);
-        this.openSongMenu(songList[idx], e.clientX, e.clientY, { ...menuContext, index: idx });
-      });
+    tbody._songTable = { songList, mode, menuContext: { list: songList, mode, playlistId: this.selectedPlaylistId } };
+    this._bindSongTable(tbody);
 
-      row.addEventListener('click', async (e) => {
-        const btnAction = e.target.closest('[data-action]');
-        const idx = parseInt(row.getAttribute('data-index'), 10);
-        const song = songList[idx];
+    const FIRST_ROWS = 150;
+    const BATCH_ROWS = 300;
+    tbody.innerHTML = songList.slice(0, FIRST_ROWS).map((song, i) => rowHtml(song, i)).join('');
+    const token = tbody._renderToken;
+    const appendFrom = (start) => {
+      if (start >= songList.length || tbody._renderToken !== token) return;
+      const end = Math.min(start + BATCH_ROWS, songList.length);
+      tbody.insertAdjacentHTML('beforeend', songList.slice(start, end).map((song, i) => rowHtml(song, start + i)).join(''));
+      requestAnimationFrame(() => appendFrom(end));
+    };
+    if (songList.length > FIRST_ROWS) requestAnimationFrame(() => appendFrom(FIRST_ROWS));
+  }
 
-        if (btnAction) {
-          const action = btnAction.getAttribute('data-action');
-          if (action === 'fav') {
-            this.toggleFavorite(song, btnAction);
-          } else if (action === 'download') {
-            await this.handleDownload(song, btnAction);
-          } else if (action === 'delete-dl') {
-            await this.handleDeleteDownload(song);
-          } else if (action === 'artist') {
-            this.openArtistFor(song);
-          } else if (action === 'more') {
-            const r = btnAction.getBoundingClientRect();
-            this.openSongMenu(song, r.left, r.bottom + 4, { ...menuContext, index: idx });
-          }
-          return;
+  // One click and one context-menu listener per table, for every row it will ever show
+  _bindSongTable(tbody) {
+    if (tbody._songTableBound) return;
+    tbody._songTableBound = true;
+
+    tbody.addEventListener('contextmenu', (e) => {
+      const row = e.target.closest('.song-row');
+      const table = tbody._songTable;
+      if (!row || !table) return;
+      e.preventDefault();
+      const idx = parseInt(row.getAttribute('data-index'), 10);
+      this.openSongMenu(table.songList[idx], e.clientX, e.clientY, { ...table.menuContext, index: idx });
+    });
+
+    tbody.addEventListener('click', async (e) => {
+      const row = e.target.closest('.song-row');
+      const table = tbody._songTable;
+      if (!row || !table) return;
+      const btnAction = e.target.closest('[data-action]');
+      const idx = parseInt(row.getAttribute('data-index'), 10);
+      const songList = table.songList;
+      const song = songList[idx];
+      if (!song) return;
+
+      if (btnAction) {
+        const action = btnAction.getAttribute('data-action');
+        if (action === 'fav') {
+          this.toggleFavorite(song, btnAction);
+        } else if (action === 'download') {
+          await this.handleDownload(song, btnAction);
+        } else if (action === 'delete-dl') {
+          await this.handleDeleteDownload(song);
+        } else if (action === 'artist') {
+          this.openArtistFor(song);
+        } else if (action === 'more') {
+          const r = btnAction.getBoundingClientRect();
+          this.openSongMenu(song, r.left, r.bottom + 4, { ...table.menuContext, index: idx });
         }
+        return;
+      }
 
-        if (!this._isPlayable(song)) {
-          this._showToast(`"${song.title || 'Esta canción'}" no está disponible para reproducir`);
-          return;
-        }
-        this.playFromList(songList, idx);
-      });
+      if (!this._isPlayable(song)) {
+        this._showToast(`"${song.title || 'Esta canción'}" no está disponible para reproducir`);
+        return;
+      }
+      this.playFromList(songList, idx);
     });
   }
 
@@ -1142,7 +1183,7 @@ class ChainsawApp {
         if (!this.userData.downloads) this.userData.downloads = [];
         this.userData.downloads.push(downloadedRecord);
         this._cacheCovers([downloadedRecord, song]);
-        await this._saveUserData();
+        this._saveUserData();
         this._updateBadges();
         ok = true;
 
@@ -1273,7 +1314,7 @@ class ChainsawApp {
     }
 
     this.userData.downloads = this.userData.downloads.filter(d => (d.id || d.videoId) !== id);
-    await this._saveUserData();
+    this._saveUserData();
     this._updateBadges();
     this._renderDownloads();
 
@@ -1372,28 +1413,46 @@ class ChainsawApp {
     return !state || (state.sort === 'custom' && !state.q);
   }
 
-  // Drag and drop on song rows; data-index refers to the list as rendered
+  // Drag and drop on song rows; data-index refers to the list as rendered. Listeners are
+  // on the table, so rows drawn in later batches can be dragged too.
   _enableRowReorder(tbodyId, onMove) {
-    document.querySelectorAll(`#${tbodyId} .song-row`).forEach(row => {
-      const idx = parseInt(row.getAttribute('data-index'), 10);
-      row.draggable = true;
-      row.addEventListener('dragstart', (e) => {
-        e.dataTransfer.setData('text/plain', String(idx));
-        e.dataTransfer.effectAllowed = 'move';
-        row.classList.add('dragging');
-      });
-      row.addEventListener('dragend', () => row.classList.remove('dragging'));
-      row.addEventListener('dragover', (e) => {
-        e.preventDefault();
-        row.classList.add('drag-over');
-      });
-      row.addEventListener('dragleave', () => row.classList.remove('drag-over'));
-      row.addEventListener('drop', (e) => {
-        e.preventDefault();
-        row.classList.remove('drag-over');
-        const from = parseInt(e.dataTransfer.getData('text/plain'), 10);
-        if (!isNaN(from) && from !== idx) onMove(from, idx);
-      });
+    const tbody = document.getElementById(tbodyId);
+    if (!tbody) return;
+    tbody._onRowMove = onMove;
+    tbody.classList.add('rows-draggable');
+    tbody.querySelectorAll('.song-row').forEach(row => { row.draggable = true; });
+    if (tbody._reorderBound) return;
+    tbody._reorderBound = true;
+
+    const rowOf = (e) => e.target.closest && e.target.closest('.song-row');
+    // Rows appended later become draggable as soon as the pointer reaches them
+    tbody.addEventListener('pointerover', (e) => {
+      const row = rowOf(e);
+      if (row && tbody._onRowMove && !row.draggable) row.draggable = true;
+    });
+    tbody.addEventListener('dragstart', (e) => {
+      const row = rowOf(e);
+      if (!row || !tbody._onRowMove) return;
+      e.dataTransfer.setData('text/plain', row.getAttribute('data-index'));
+      e.dataTransfer.effectAllowed = 'move';
+      row.classList.add('dragging');
+    });
+    tbody.addEventListener('dragend', (e) => rowOf(e)?.classList.remove('dragging'));
+    tbody.addEventListener('dragover', (e) => {
+      const row = rowOf(e);
+      if (!row || !tbody._onRowMove) return;
+      e.preventDefault();
+      row.classList.add('drag-over');
+    });
+    tbody.addEventListener('dragleave', (e) => rowOf(e)?.classList.remove('drag-over'));
+    tbody.addEventListener('drop', (e) => {
+      const row = rowOf(e);
+      if (!row || !tbody._onRowMove) return;
+      e.preventDefault();
+      row.classList.remove('drag-over');
+      const from = parseInt(e.dataTransfer.getData('text/plain'), 10);
+      const to = parseInt(row.getAttribute('data-index'), 10);
+      if (!isNaN(from) && !isNaN(to) && from !== to) tbody._onRowMove(from, to);
     });
   }
 
@@ -1925,6 +1984,7 @@ class ChainsawApp {
       else if (command === 'next') this.playNext();
       else if (command === 'prev') this.playPrevious();
       else if (command === 'mini') this.toggleMiniPlayer();
+      else if (command === 'flush') this._flushSave(true); // the window is closing
     });
     document.getElementById('btnMiniPlayer')?.addEventListener('click', () => this.toggleMiniPlayer());
     this._syncTray();
@@ -2000,7 +2060,7 @@ class ChainsawApp {
     if (!session.counted && session.seconds >= needed) {
       session.counted = true;
       this._countPlay(session.track);
-    } else if (this._listenPending >= 15) {
+    } else if (this._listenPending >= 60) {
       this._flushListening();
       this._saveUserData();
     }
@@ -3016,6 +3076,58 @@ class ChainsawApp {
     document.getElementById('btnEmptyScan')?.addEventListener('click', () => {
       this.handleSelectFolder();
     });
+    document.getElementById('btnLocalFolders')?.addEventListener('click', (e) => {
+      const r = e.currentTarget.getBoundingClientRect();
+      this._openLocalFoldersMenu(r.left, r.bottom + 4);
+    });
+  }
+
+  // Readable name of a music folder: the last part of a path, or of an Android
+  // folder link (content://…/tree/primary%3AMusic → Music)
+  _folderLabel(folder) {
+    let name = String(folder || '');
+    if (name.startsWith('content://')) {
+      const tree = name.split('/tree/')[1] || name;
+      name = decodeURIComponent(tree.split('/')[0]);
+      name = name.slice(name.lastIndexOf(':') + 1) || name;
+    }
+    return name.replace(/[\\/]+$/, '').split(/[\\/]/).pop() || name;
+  }
+
+  _isInFolder(filePath, folder) {
+    if (!filePath || !folder) return false;
+    if (folder.startsWith('content://')) return String(filePath).startsWith(folder);
+    const norm = (p) => String(p).replace(/\\/g, '/').replace(/\/+$/, '').toLowerCase();
+    return norm(filePath).startsWith(`${norm(folder)}/`);
+  }
+
+  _openLocalFoldersMenu(x, y) {
+    const folders = this.userData.scannedFolders || [];
+    const entries = folders.length
+      ? folders.map(folder => ({ label: `Quitar «${this._folderLabel(folder)}»`, danger: true, run: () => this.removeLocalFolder(folder) }))
+      : [{ label: 'Añadir una carpeta…', run: () => this.handleSelectFolder() }];
+    const sub = folders.length === 1 ? '1 carpeta' : `${folders.length} carpetas`;
+    this._showMenu('Carpetas de música', folders.length ? sub : 'Ninguna todavía', entries, x, y);
+  }
+
+  // Stops scanning a folder: its songs leave the local library (favorites and playlists
+  // keep them, but they can't play until the folder is added again)
+  async removeLocalFolder(folder) {
+    const label = this._folderLabel(folder);
+    if (!confirm(`¿Quitar la carpeta "${label}" de tu biblioteca local?\n\nLos archivos no se borran del disco.`)) return;
+    this.userData.scannedFolders = (this.userData.scannedFolders || []).filter(f => f !== folder);
+    const before = this.localLibrary.length;
+    this.localLibrary = this.localLibrary.filter(s => !this._isInFolder(s.path, folder));
+    this._saveUserData();
+    try {
+      await window.chainsawAPI?.forgetFolder?.(folder);
+    } catch (e) {
+      console.warn('Could not forget folder:', e);
+    }
+    this._updateBadges();
+    this._renderLocalMusic();
+    const removed = before - this.localLibrary.length;
+    this._showToast(`Carpeta "${label}" quitada (${removed} ${removed === 1 ? 'canción' : 'canciones'})`);
   }
 
   async handleSelectFolder() {
@@ -4033,12 +4145,40 @@ class ChainsawApp {
     };
   }
 
-  async _saveUserData() {
+  // Saves are grouped: changes made within SAVE_DELAY_MS are written once. The returned
+  // promise resolves when that write is done. Pending changes are written right away
+  // when the window closes or the app goes to the background (see _setupSaveFlush).
+  _saveUserData() {
+    if (!this._savePending) {
+      this._savePending = new Promise((resolve) => { this._saveResolve = resolve; });
+    }
+    clearTimeout(this._saveTimer);
+    this._saveTimer = setTimeout(() => this._flushSave(), SAVE_DELAY_MS);
+    return this._savePending;
+  }
+
+  // Writes now. With force, also when nothing changed (the main process waits for it).
+  async _flushSave(force = false) {
+    clearTimeout(this._saveTimer);
+    this._saveTimer = null;
+    const resolve = this._saveResolve;
+    this._savePending = null;
+    this._saveResolve = null;
+    if (!resolve && !force) return;
     try {
       await window.chainsawAPI?.saveUserData(this._persistableUserData());
     } catch (e) {
       console.error('Failed saving user data:', e);
     }
+    if (resolve) resolve();
+  }
+
+  _setupSaveFlush() {
+    // Android may freeze or close the page once it is in the background
+    document.addEventListener('visibilitychange', () => {
+      if (document.visibilityState === 'hidden') this._flushSave();
+    });
+    window.addEventListener('pagehide', () => this._flushSave());
   }
 
   formatSeconds(sec) {

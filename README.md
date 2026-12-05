@@ -87,6 +87,26 @@ Puedes iniciarla de dos formas:
    npm.cmd start
    ```
 
+### Instalador para Windows
+
+```powershell
+npm.cmd run dist
+```
+
+Crea `dist\Chainsaw Music Setup <versión>.exe` (NSIS). El instalador no incluye Python:
+el equipo necesita Python 3 con `pip install -r requirements.txt`. La app instalada usa la
+misma carpeta de datos (`%APPDATA%\chainsaw-music`) y tiene los fuses de Electron
+endurecidos (sin `ELECTRON_RUN_AS_NODE`, sin `--inspect`, integridad del asar).
+`npm.cmd run pack` genera solo la carpeta `dist\win-unpacked` para probar sin instalar.
+
+### Tests
+
+```powershell
+npm.cmd test
+```
+
+Prueban las funciones puras del proceso principal (`lib/library-utils.js`).
+
 ---
 
 ## 🛠️ Tecnologías Utilizadas

@@ -6,6 +6,35 @@ const { Readable } = require('stream');
 const crypto = require('crypto');
 const { spawn, execFile, execFileSync } = require('child_process');
 const mm = require('music-metadata');
+// Pure helpers (parsers, IDs, migrations), tested in test/library-utils.test.js
+const {
+  normalizePath,
+  isInsideFolder,
+  isVideoId,
+  imageType,
+  PLAYLIST_COVER_FILE,
+  playlistCoverUrl,
+  migratePlaylistCoverUrl,
+  rewriteLegacyPaths,
+  localSongId,
+  legacyLocalSongId,
+  migrateLocalSongIds,
+  mapLimit,
+  decodeText,
+  decodeXml,
+  splitArtistTitle,
+  parseDurationField,
+  parseDelimited,
+  isOpaqueId
+} = require('./lib/library-utils');
+
+// The data folder stays %APPDATA%\chainsaw-music in the installed app too: Electron would
+// otherwise name it after the installer's product name ("Chainsaw Music").
+app.setPath('userData', path.join(app.getPath('appData'), 'chainsaw-music'));
+
+// Python reads the music service script from disk: in the installed app it is unpacked
+// next to app.asar (see "asarUnpack" in package.json)
+const RESOLVER_SCRIPT = path.join(__dirname, 'stream_resolver.py').replace(/app\.asar([\\/])/, 'app.asar.unpacked$1');
 
 // ── IPC security ────────────────────────────────────────────────
 // Only the app's own page may call the main process. The window can't navigate away
@@ -42,7 +71,6 @@ function denyDevicePermissions(ses) {
 // folders picked in the folder dialog, and songs already in the library or imported.
 const approvedFolders = new Set();
 const approvedFiles = new Set();
-const normalizePath = (p) => path.resolve(String(p)).toLowerCase();
 
 function approveFolder(folder) {
   if (typeof folder !== 'string' || !folder) return;
@@ -97,11 +125,6 @@ function scheduleApprovalsSave() {
   approvalsSaveTimer = setTimeout(saveApprovalsNow, 500);
 }
 
-function isInsideFolder(file, folder) {
-  const rel = path.relative(folder, file);
-  return !!rel && !rel.startsWith('..') && !path.isAbsolute(rel);
-}
-
 function isApprovedMediaPath(file) {
   const resolved = normalizePath(file);
   if (approvedFiles.has(resolved)) return true;
@@ -111,9 +134,6 @@ function isApprovedMediaPath(file) {
   }
   return false;
 }
-
-// YouTube video IDs: anything else must never reach yt-dlp, which would treat it as a URL
-const isVideoId = (id) => typeof id === 'string' && /^[A-Za-z0-9_-]{11}$/.test(id);
 
 // Allow autoplay without requiring user gesture (critical for seamless track transitions)
 app.commandLine.appendSwitch('autoplay-policy', 'no-user-gesture-required');
@@ -211,14 +231,6 @@ function coverFileFor(url) {
   return path.join(coverCacheDir(), crypto.createHash('sha1').update(url).digest('hex'));
 }
 
-function imageType(buf) {
-  if (buf[0] === 0xFF && buf[1] === 0xD8) return 'image/jpeg';
-  if (buf[0] === 0x89 && buf[1] === 0x50) return 'image/png';
-  if (buf.slice(0, 4).toString() === 'RIFF' && buf.slice(8, 12).toString() === 'WEBP') return 'image/webp';
-  if (buf.slice(0, 3).toString() === 'GIF') return 'image/gif';
-  return null;
-}
-
 const COVER_TIMEOUT_MS = 15000;
 
 // Reads a response body, giving up (null) as soon as it passes maxBytes
@@ -314,9 +326,6 @@ async function trimCoverCache() {
   }
 }
 
-// Images chosen as playlist covers, copied into the app's covers folder. Served here so
-// the page needs no file: access (see the Content-Security-Policy in index.html).
-const PLAYLIST_COVER_FILE = /^pl_[\w-]{1,60}\.(jpg|jpeg|png|webp|gif)$/i;
 const IMAGE_MIME_TYPES = { '.jpg': 'image/jpeg', '.jpeg': 'image/jpeg', '.png': 'image/png', '.webp': 'image/webp', '.gif': 'image/gif' };
 
 async function servePlaylistCover(name) {
@@ -330,22 +339,6 @@ async function servePlaylistCover(name) {
   }
 }
 
-const playlistCoverUrl = (fileName) =>
-  `chainsaw-media://playlist-cover/?f=${encodeURIComponent(fileName)}&v=${Date.now()}`;
-
-// Covers saved by earlier versions as file:// links to the covers folder
-function migratePlaylistCoverUrl(value) {
-  if (typeof value !== 'string' || !value.startsWith('file:')) return value;
-  try {
-    const file = fileURLToPath(value.split(/[?#]/)[0]);
-    if (normalizePath(path.dirname(file)) !== normalizePath(coversPath)) return null;
-    const name = path.basename(file);
-    return PLAYLIST_COVER_FILE.test(name) ? playlistCoverUrl(name) : null;
-  } catch (e) {
-    return null;
-  }
-}
-
 function registerMediaProtocol() {
   protocol.handle('chainsaw-media', async (request) => {
     try {
@@ -355,6 +348,9 @@ function registerMediaProtocol() {
       }
       if (url.hostname === 'remote') {
         return await proxyRemoteMedia(url.searchParams.get('u') || '', request);
+      }
+      if (url.hostname === 'local-cover') {
+        return await serveLocalCover(url.searchParams.get('p') || '');
       }
       if (url.hostname === 'playlist-cover') {
         return await servePlaylistCover(url.searchParams.get('f') || '');
@@ -434,25 +430,6 @@ function moveLegacyItem(from, to) {
     // Renaming fails if something holds a file open: copy instead and keep the original
     fs.cpSync(from, to, { recursive: true, errorOnExist: false });
   }
-}
-
-// Replaces the old data folder at the start of any stored path or file:// URL
-function rewriteLegacyPaths(value, pairs) {
-  if (typeof value === 'string') {
-    for (const [from, to] of pairs) {
-      const next = value.charAt(from.length);
-      if (value.toLowerCase().startsWith(from.toLowerCase()) && (next === '' || /[\\/?#]/.test(next))) {
-        return to + value.slice(from.length);
-      }
-    }
-    return value;
-  }
-  if (Array.isArray(value)) return value.map(v => rewriteLegacyPaths(v, pairs));
-  if (value && typeof value === 'object') {
-    // In place: JSON.parse makes '__proto__' an own property, which plain assignment keeps
-    for (const key of Object.keys(value)) value[key] = rewriteLegacyPaths(value[key], pairs);
-  }
-  return value;
 }
 
 function migrateLegacyUserData() {
@@ -568,7 +545,7 @@ function execPython(args, options, callback) {
 
 // Start persistent Python stream resolver daemon
 function startResolverDaemon() {
-  const scriptPath = path.join(__dirname, 'stream_resolver.py');
+  const scriptPath = RESOLVER_SCRIPT;
   try {
     streamResolverProcess = spawn(python().cmd, pythonArgs([scriptPath, '--daemon']), {
       windowsHide: true,
@@ -702,7 +679,7 @@ const ONE_SHOT_TIMEOUT_MS = 90 * 1000;
 
 function resolveWithOneShot(videoId) {
   return new Promise((resolve, reject) => {
-    const scriptPath = path.join(__dirname, 'stream_resolver.py');
+    const scriptPath = RESOLVER_SCRIPT;
     execPython([scriptPath, videoId], { windowsHide: true, timeout: ONE_SHOT_TIMEOUT_MS }, (err, stdout) => {
       if (err) return reject(err);
       try {
@@ -787,7 +764,7 @@ function startDownload(videoId) {
 
 function downloadWithOneShot(videoId) {
   return new Promise((resolve, reject) => {
-    const scriptPath = path.join(__dirname, 'stream_resolver.py');
+    const scriptPath = RESOLVER_SCRIPT;
     execPython([scriptPath, '--download', videoId, downloadsPath], { windowsHide: true, timeout: DOWNLOAD_TIMEOUT_MS }, (err, stdout) => {
       if (err) return reject(err);
       try {
@@ -836,52 +813,14 @@ async function scanDirectory(dirPath, fileList = []) {
   return fileList;
 }
 
-// IDs of local songs: a hash of the whole path. The former IDs kept only the end of
-// the path, so songs with the same file name in different folders could share one.
-const localSongId = (filePath) => 'local_' + crypto.createHash('sha1').update(normalizePath(filePath)).digest('hex').slice(0, 16);
-const legacyLocalSongId = (filePath) => 'local_' + Buffer.from(filePath).toString('base64').replace(/[^a-zA-Z0-9]/g, '').slice(-16);
+// The cover inside a local file is not sent with the song (a big library would mean
+// hundreds of MB through IPC and in memory): the song gets this link instead, served by
+// serveLocalCover. The modification time makes a changed file show its new cover.
+const localCoverUrl = (filePath, mtimeMs) =>
+  `chainsaw-media://local-cover/?p=${encodeURIComponent(filePath)}&m=${Math.round(mtimeMs)}`;
 
-// Gives local songs saved with a former ID their new one, in every list and in the
-// listening stats. Done in place; returns the library.
-function migrateLocalSongIds(library) {
-  if (!library || typeof library !== 'object') return library;
-  const isLegacy = (s) => s && typeof s === 'object' && s.isLocal && typeof s.path === 'string' && s.path &&
-    typeof s.id === 'string' && s.id === legacyLocalSongId(s.path);
-  const fix = (s) => {
-    if (isLegacy(s)) s.id = localSongId(s.path);
-  };
-  const lists = [library.favorites, library.history, library.downloads,
-    ...(Array.isArray(library.playlists) ? library.playlists.map(p => p && p.songs) : [])];
-  lists.forEach(list => (Array.isArray(list) ? list : []).forEach(fix));
-
-  const stats = library.stats;
-  if (stats && typeof stats === 'object' && stats.songs && typeof stats.songs === 'object') {
-    const renamed = new Map();
-    for (const [oldId, song] of Object.entries(stats.songs)) {
-      if (!isLegacy(song) || song.id !== oldId) continue;
-      const newId = localSongId(song.path);
-      song.id = newId;
-      if (!stats.songs[newId]) stats.songs[newId] = song;
-      delete stats.songs[oldId];
-      renamed.set(oldId, newId);
-    }
-    if (renamed.size && stats.months && typeof stats.months === 'object') {
-      for (const bucket of Object.values(stats.months)) {
-        const plays = bucket && bucket.plays;
-        if (!plays || typeof plays !== 'object') continue;
-        for (const [oldId, newId] of renamed) {
-          if (!Object.prototype.hasOwnProperty.call(plays, oldId)) continue;
-          plays[newId] = (Number(plays[newId]) || 0) + (Number(plays[oldId]) || 0);
-          delete plays[oldId];
-        }
-      }
-    }
-  }
-  return library;
-}
-
-async function extractAudioMetadata(filePath) {
-  const stats = await fs.promises.stat(filePath);
+async function extractAudioMetadata(filePath, knownStats = null) {
+  const stats = knownStats || await fs.promises.stat(filePath);
   const baseName = path.basename(filePath, path.extname(filePath));
   let meta = {
     id: localSongId(filePath),
@@ -905,13 +844,10 @@ async function extractAudioMetadata(filePath) {
     if (data.common.year) meta.year = String(data.common.year);
     if (data.format.duration) meta.duration = Math.round(data.format.duration);
 
-    if (data.common.picture && data.common.picture.length > 0) {
-      const pic = data.common.picture[0];
-      // The MIME type comes from the file's tags: only accept a plain image type
-      if (/^image\/[a-z0-9.+-]+$/i.test(pic.format || '')) {
-        const base64 = pic.data.toString('base64');
-        meta.cover = `data:${pic.format};base64,${base64}`;
-      }
+    const pic = data.common.picture && data.common.picture[0];
+    // The MIME type comes from the file's tags: only accept a plain image type
+    if (pic && /^image\/[a-z0-9.+-]+$/i.test(pic.format || '')) {
+      meta.cover = localCoverUrl(filePath, stats.mtimeMs);
     }
   } catch (err) {
     // Keep fallback
@@ -919,6 +855,110 @@ async function extractAudioMetadata(filePath) {
 
   return meta;
 }
+
+// Serves the cover inside an approved local file, from the disk cache when possible
+async function serveLocalCover(filePath) {
+  if (!filePath || !MEDIA_MIME_TYPES[path.extname(filePath).toLowerCase()] || !isApprovedMediaPath(filePath)) {
+    return new Response('Forbidden', { status: 403, headers: CORS_HEADERS });
+  }
+  const stats = await fs.promises.stat(filePath).catch(() => null);
+  if (!stats || !stats.isFile()) return new Response('Not found', { status: 404, headers: CORS_HEADERS });
+
+  const cacheFile = path.join(coverCacheDir(), crypto.createHash('sha1')
+    .update(`local:${normalizePath(filePath)}:${stats.mtimeMs}:${stats.size}`).digest('hex'));
+  try {
+    const cached = await fs.promises.readFile(cacheFile);
+    return new Response(cached, { headers: { ...CORS_HEADERS, 'Content-Type': imageType(cached) || 'image/jpeg' } });
+  } catch (e) {
+    // Not cached yet
+  }
+  try {
+    const data = await mm.parseFile(filePath, { skipCovers: false, duration: false, skipPostHeaders: true });
+    const pic = data.common.picture && data.common.picture[0];
+    const buf = pic && Buffer.from(pic.data);
+    const type = buf && imageType(buf);
+    if (!type || buf.length > COVER_MAX_BYTES) return new Response('Not found', { status: 404, headers: CORS_HEADERS });
+    await fs.promises.mkdir(coverCacheDir(), { recursive: true });
+    await fs.promises.writeFile(cacheFile, buf).catch(() => {});
+    return new Response(buf, { headers: { ...CORS_HEADERS, 'Content-Type': type } });
+  } catch (e) {
+    return new Response('Not found', { status: 404, headers: CORS_HEADERS });
+  }
+}
+
+// ── Local scan cache ────────────────────────────────────────────
+// Tags of every scanned file, with its size and modification time. A rescan (every
+// start) only reads the files that are new or changed since.
+const SCAN_CACHE_VERSION = 1;
+let scanCache = null;
+let scanCacheSaveTimer = null;
+const scanCacheFile = () => path.join(app.getPath('userData'), 'local_scan_cache.json');
+
+function loadScanCache() {
+  if (scanCache) return scanCache;
+  try {
+    const data = JSON.parse(fs.readFileSync(scanCacheFile(), 'utf8'));
+    if (data && data.version === SCAN_CACHE_VERSION && data.files && typeof data.files === 'object') {
+      scanCache = data;
+      return scanCache;
+    }
+  } catch (e) {
+    // None yet, or unreadable: start over
+  }
+  scanCache = { version: SCAN_CACHE_VERSION, files: {} };
+  return scanCache;
+}
+
+function saveScanCacheSoon() {
+  clearTimeout(scanCacheSaveTimer);
+  scanCacheSaveTimer = setTimeout(() => {
+    scanCacheSaveTimer = null;
+    const tmp = scanCacheFile() + '.tmp';
+    fs.promises.writeFile(tmp, JSON.stringify(scanCache), 'utf8')
+      .then(() => fs.promises.rename(tmp, scanCacheFile()))
+      .catch(err => console.warn('Could not save the scan cache:', err.message));
+  }, 2000);
+}
+
+async function scanFolderSongs(folderPath) {
+  const cache = loadScanCache();
+  const filePaths = await scanDirectory(folderPath);
+  const seen = new Set();
+  let changed = false;
+
+  const songs = await mapLimit(filePaths, 4, async (f) => {
+    try {
+      const stats = await fs.promises.stat(f);
+      const key = normalizePath(f);
+      seen.add(key);
+      const hit = cache.files[key];
+      if (hit && hit.mtimeMs === stats.mtimeMs && hit.size === stats.size && hit.meta) {
+        return { ...hit.meta, path: f };
+      }
+      const meta = await extractAudioMetadata(f, stats);
+      cache.files[key] = { mtimeMs: stats.mtimeMs, size: stats.size, meta };
+      changed = true;
+      return meta;
+    } catch (err) {
+      console.warn('Failed parsing file:', f, err.message);
+      return null;
+    }
+  });
+
+  // Forget files of this folder that are gone
+  const root = normalizePath(folderPath);
+  for (const key of Object.keys(cache.files)) {
+    if (!seen.has(key) && isInsideFolder(key, root)) {
+      delete cache.files[key];
+      changed = true;
+    }
+  }
+  if (changed) saveScanCacheSoon();
+  return songs.filter(Boolean);
+}
+
+const CLOSE_FLUSH_TIMEOUT_MS = 1500;
+let closeFlushDone = null; // set while the window waits for the page's last save
 
 function createWindow() {
   mainWindow = new BrowserWindow({
@@ -955,6 +995,23 @@ function createWindow() {
   });
 
   mainWindow.loadFile(path.join(__dirname, 'src', 'index.html'));
+
+  // Before closing, the page saves the changes it has not written yet (it groups them
+  // for a second, see _saveUserData in app.js). Waits at most CLOSE_FLUSH_TIMEOUT_MS.
+  let flushedBeforeClose = false;
+  mainWindow.on('close', (event) => {
+    if (flushedBeforeClose || mainWindow.webContents.isDestroyed() || mainWindow.webContents.isCrashed()) return;
+    event.preventDefault();
+    flushedBeforeClose = true;
+    const win = mainWindow;
+    const timer = setTimeout(() => closeFlushDone && closeFlushDone(), CLOSE_FLUSH_TIMEOUT_MS);
+    closeFlushDone = () => {
+      closeFlushDone = null;
+      clearTimeout(timer);
+      if (!win.isDestroyed()) win.close();
+    };
+    sendPlayerCommand('flush');
+  });
 
   mainWindow.once('ready-to-show', () => {
     mainWindow.show();
@@ -1331,87 +1388,6 @@ handleIpc('read-external-playlist', async (event, link) => {
   return result;
 });
 
-// Text exported by other apps: UTF-16 (Apple Music .txt) or UTF-8, with or without BOM
-function decodeText(buf) {
-  if (buf[0] === 0xFF && buf[1] === 0xFE) return buf.slice(2).toString('utf16le');
-  if (buf[0] === 0xFE && buf[1] === 0xFF) return Buffer.from(buf.slice(2)).swap16().toString('utf16le');
-  return buf.toString('utf8').replace(/^﻿/, '');
-}
-
-const decodeXml = (s) => String(s || '')
-  .replace(/&#(\d+);/g, (m, n) => String.fromCodePoint(Number(n)))
-  .replace(/&#x([0-9a-f]+);/gi, (m, n) => String.fromCodePoint(parseInt(n, 16)))
-  .replace(/&lt;/g, '<').replace(/&gt;/g, '>').replace(/&quot;/g, '"').replace(/&apos;/g, "'").replace(/&amp;/g, '&');
-
-// "Artist - Title" (the usual way file names and M3U titles are written)
-function splitArtistTitle(text) {
-  const clean = String(text || '').trim();
-  const i = clean.indexOf(' - ');
-  return i > 0 ? { artist: clean.slice(0, i).trim(), title: clean.slice(i + 3).trim() } : { artist: '', title: clean };
-}
-
-// Duration as seconds from "245", "245000" (ms) or "4:05"
-function parseDurationField(value) {
-  const v = String(value || '').trim();
-  if (/^\d+(:\d{1,2}){1,2}$/.test(v)) return v.split(':').reduce((acc, p) => acc * 60 + Number(p), 0);
-  const n = Number(v);
-  if (!isFinite(n) || n <= 0) return 0;
-  return n > 10000 ? Math.round(n / 1000) : Math.round(n);
-}
-
-// CSV (Exportify, TuneMyMusic, Soundiiz…), tab-separated TXT (Apple Music / iTunes) or
-// plain "Artist - Title" lines
-function parseDelimited(text) {
-  const lines = text.split(/\r?\n/).filter(l => l.trim());
-  if (lines.length === 0) return { tracks: [] };
-  const first = lines[0];
-  const delimiter = first.includes('\t') ? '\t' : (first.split(';').length > first.split(',').length ? ';' : ',');
-
-  const rows = [];
-  let row = [];
-  let field = '';
-  let quoted = false;
-  const body = lines.join('\n');
-  for (let i = 0; i < body.length; i++) {
-    const c = body[i];
-    if (quoted) {
-      if (c === '"' && body[i + 1] === '"') { field += '"'; i++; }
-      else if (c === '"') quoted = false;
-      else field += c;
-    } else if (c === '"' && field === '') {
-      quoted = true;
-    } else if (c === delimiter) {
-      row.push(field); field = '';
-    } else if (c === '\n') {
-      row.push(field); rows.push(row); row = []; field = '';
-    } else {
-      field += c;
-    }
-  }
-  row.push(field);
-  rows.push(row);
-
-  const header = rows[0].map(h => h.trim().toLowerCase());
-  const col = (re) => header.findIndex(h => re.test(h));
-  const titleCol = col(/^(track name|track|title|name|song|song name|nombre|canci[oó]n|t[ií]tulo)$/);
-  const artistCol = col(/^(artist name\(s\)|artist name|artist|artists|artista|artistas|int[eé]rprete)$/);
-  const albumCol = col(/^(album name|album|[aá]lbum)$/);
-  const durationCol = col(/^(duration \(ms\)|duration|time|duraci[oó]n|length|tiempo)$/);
-
-  if (titleCol < 0) {
-    // No recognizable header: one song per line
-    return { tracks: lines.map(l => splitArtistTitle(l.replace(/^\d+[.)]\s*/, ''))).filter(t => t.title) };
-  }
-  return {
-    tracks: rows.slice(1).map(r => ({
-      title: (r[titleCol] || '').trim(),
-      artist: artistCol >= 0 ? (r[artistCol] || '').split(/;\s*/).join(', ').trim() : '',
-      album: albumCol >= 0 ? (r[albumCol] || '').trim() : '',
-      duration: durationCol >= 0 ? parseDurationField(r[durationCol]) : 0
-    })).filter(t => t.title)
-  };
-}
-
 // Local audio files referenced by M3U/XML playlists are added directly (no search)
 async function localTrackFor(filePath) {
   try {
@@ -1608,7 +1584,7 @@ function searchMusicWithDaemon(query, filter = 'songs') {
 
 function searchMusicWithOneShot(query, filter = 'songs') {
   return new Promise((resolve, reject) => {
-    const scriptPath = path.join(__dirname, 'stream_resolver.py');
+    const scriptPath = RESOLVER_SCRIPT;
     execPython([scriptPath, '--search', query, filter], { windowsHide: true, timeout: ONE_SHOT_TIMEOUT_MS }, (err, stdout) => {
       if (err) return reject(err);
       try {
@@ -1661,7 +1637,7 @@ function getAlbumWithDaemon(browseId) {
 
 function getAlbumWithOneShot(browseId) {
   return new Promise((resolve, reject) => {
-    const scriptPath = path.join(__dirname, 'stream_resolver.py');
+    const scriptPath = RESOLVER_SCRIPT;
     execPython([scriptPath, '--album', browseId], { windowsHide: true, timeout: ONE_SHOT_TIMEOUT_MS }, (err, stdout) => {
       if (err) return reject(err);
       try {
@@ -1714,7 +1690,7 @@ function daemonCall(action, params = {}, timeoutMs = 20000) {
 
 function oneShotCall(payload) {
   return new Promise((resolve, reject) => {
-    const scriptPath = path.join(__dirname, 'stream_resolver.py');
+    const scriptPath = RESOLVER_SCRIPT;
     execPython([scriptPath, '--request', JSON.stringify(payload)], { windowsHide: true, timeout: ONE_SHOT_TIMEOUT_MS, maxBuffer: 32 * 1024 * 1024 }, (err, stdout) => {
       if (err) return reject(err);
       try {
@@ -1734,13 +1710,6 @@ const BROWSE_ACTIONS = new Set(['artist', 'radio', 'home', 'moods', 'mood_playli
 const SEARCH_FILTERS = new Set(['songs', 'albums', 'artists']);
 const MAX_QUERY_LENGTH = 300;
 
-// YouTube Music browse/playlist IDs and mood tokens are opaque and their format may
-// change, so no character list is enforced: they travel as JSON values to ytmusicapi
-// (never to a shell or to yt-dlp). Only what can't be an ID is refused: non-strings,
-// empty or very long values, whitespace/control characters, and a leading '-' (the
-// one-shot fallback passes the ID as a command-line argument).
-const isOpaqueId = (id) => typeof id === 'string' && id.length > 0 && id.length <= 512 &&
-  !/[\s\u0000-\u001f\u007f]/.test(id) && !id.startsWith('-');
 const isBrowseId = isOpaqueId;
 const isOpaqueParam = isOpaqueId;
 
@@ -1860,21 +1829,27 @@ handleIpc('select-folder-dialog', async () => {
 });
 
 // IPC Scan Local Folder: only folders the user picked (now or in an earlier session)
-handleIpc('scan-folder', async (event, folderPath) => {
-  if (typeof folderPath !== 'string' || !approvedFolders.has(normalizePath(folderPath))) return [];
-  const filePaths = await scanDirectory(folderPath);
-  const songs = [];
-  
-  for (const f of filePaths) {
-    try {
-      const meta = await extractAudioMetadata(f);
-      songs.push(meta);
-    } catch (err) {
-      console.warn('Failed parsing file:', f, err);
+// A folder the user removed from the local library: its files may no longer be served
+handleIpc('forget-folder', async (event, folderPath) => {
+  if (typeof folderPath !== 'string' || !folderPath) return false;
+  const root = normalizePath(folderPath);
+  if (!approvedFolders.delete(root)) return false;
+  scheduleApprovalsSave();
+  const cache = loadScanCache();
+  let changed = false;
+  for (const key of Object.keys(cache.files)) {
+    if (isInsideFolder(key, root)) {
+      delete cache.files[key];
+      changed = true;
     }
   }
+  if (changed) saveScanCacheSoon();
+  return true;
+});
 
-  return songs;
+handleIpc('scan-folder', async (event, folderPath) => {
+  if (typeof folderPath !== 'string' || !approvedFolders.has(normalizePath(folderPath))) return [];
+  return scanFolderSongs(folderPath);
 });
 
 // IPC Persistent Storage (Playlists, Favorites, Downloads, History, Settings)
@@ -1900,7 +1875,7 @@ handleIpc('load-user-data', async () => {
     if (saved) {
       result = { ...result, ...migrateLocalSongIds(saved) };
       if (Array.isArray(result.playlists)) {
-        result.playlists.forEach(p => { if (p && p.cover) p.cover = migratePlaylistCoverUrl(p.cover); });
+        result.playlists.forEach(p => { if (p && p.cover) p.cover = migratePlaylistCoverUrl(p.cover, coversPath); });
       }
       if (!result.downloads) result.downloads = [];
       // Forget downloads whose file was removed outside the app
@@ -1991,7 +1966,8 @@ let pendingLibraryJson = null;
 let libraryWriteInFlight = null;
 
 handleIpc('save-user-data', async (event, data) => {
-  pendingLibraryJson = JSON.stringify(data, null, 2);
+  const closeFlush = closeFlushDone; // a save requested after the window began closing
+  pendingLibraryJson = JSON.stringify(data); // compact: written often
   if (!libraryWriteInFlight) {
     libraryWriteInFlight = (async () => {
       while (pendingLibraryJson !== null) {
@@ -2009,5 +1985,7 @@ handleIpc('save-user-data', async (event, data) => {
   } catch (err) {
     console.error('Error saving library data:', err);
     return false;
+  } finally {
+    if (closeFlush && closeFlush === closeFlushDone) closeFlushDone();
   }
 });

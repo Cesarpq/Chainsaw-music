@@ -232,7 +232,13 @@ public class ChainsawPlugin extends Plugin {
             .setArtist(call.getString("artist", ""))
             .setAlbumTitle(call.getString("album", ""));
         String artwork = call.getString("artwork");
-        if (artwork != null && artwork.startsWith("https://")) meta.setArtworkUri(Uri.parse(artwork));
+        if (artwork != null && artwork.startsWith("https://")) {
+            meta.setArtworkUri(Uri.parse(artwork));
+        } else if (!"https".equals(uri.getScheme())) {
+            // Local songs: the cover inside the file (the page only sends web covers)
+            byte[] picture = embeddedArtwork(uri);
+            if (picture != null) meta.setArtworkData(picture, MediaMetadata.PICTURE_TYPE_FRONT_COVER);
+        }
         return new MediaItem.Builder().setUri(uri).setMediaMetadata(meta.build()).build();
     }
 
@@ -654,12 +660,18 @@ public class ChainsawPlugin extends Plugin {
 
     /** Embedded artwork as a small JPEG data URL (the library file stays small). */
     private static String coverDataUrl(byte[] picture) {
+        byte[] jpeg = scaledJpeg(picture, 400);
+        return jpeg == null ? null : "data:image/jpeg;base64," + Base64.encodeToString(jpeg, Base64.NO_WRAP);
+    }
+
+    /** The picture as a JPEG whose longest side is at most about {@code maxSide} pixels. */
+    private static byte[] scaledJpeg(byte[] picture, int maxSide) {
         BitmapFactory.Options bounds = new BitmapFactory.Options();
         bounds.inJustDecodeBounds = true;
         BitmapFactory.decodeByteArray(picture, 0, picture.length, bounds);
         if (bounds.outWidth <= 0) return null;
         int sample = 1;
-        while (Math.max(bounds.outWidth, bounds.outHeight) / (sample * 2) >= 400) sample *= 2;
+        while (Math.max(bounds.outWidth, bounds.outHeight) / (sample * 2) >= maxSide) sample *= 2;
         BitmapFactory.Options opts = new BitmapFactory.Options();
         opts.inSampleSize = sample;
         Bitmap bmp = BitmapFactory.decodeByteArray(picture, 0, picture.length, opts);
@@ -667,7 +679,22 @@ public class ChainsawPlugin extends Plugin {
         ByteArrayOutputStream out = new ByteArrayOutputStream();
         bmp.compress(Bitmap.CompressFormat.JPEG, 85, out);
         bmp.recycle();
-        return "data:image/jpeg;base64," + Base64.encodeToString(out.toByteArray(), Base64.NO_WRAP);
+        return out.toByteArray();
+    }
+
+    /** The cover inside a local file or picked document, for the notification and lock screen. */
+    private byte[] embeddedArtwork(Uri uri) {
+        MediaMetadataRetriever r = new MediaMetadataRetriever();
+        try {
+            if ("content".equals(uri.getScheme())) r.setDataSource(getContext(), uri);
+            else r.setDataSource(uri.getPath());
+            byte[] picture = r.getEmbeddedPicture();
+            return picture == null ? null : scaledJpeg(picture, 512);
+        } catch (Exception e) {
+            return null;
+        } finally {
+            try { r.release(); } catch (Exception ignored) {}
+        }
     }
 
     // ── Music folders (Storage Access Framework) ───────────────────
@@ -696,6 +723,20 @@ public class ChainsawPlugin extends Plugin {
         }
         ret.put("uri", uri.toString());
         call.resolve(ret);
+    }
+
+    /** { uri } of a folder removed from the local library: its access is given back. */
+    @PluginMethod
+    public void forgetFolder(PluginCall call) {
+        String tree = call.getString("uri");
+        try {
+            if (tree != null && tree.startsWith("content://")) {
+                getContext().getContentResolver().releasePersistableUriPermission(Uri.parse(tree), Intent.FLAG_GRANT_READ_URI_PERMISSION);
+            }
+        } catch (Exception e) {
+            // Already released or never granted: nothing to give back
+        }
+        call.resolve();
     }
 
     /** { uri } of a picked folder → the audio documents inside it (recursively). */

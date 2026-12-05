@@ -52,7 +52,10 @@ class AudioVisualizer {
     } catch (e) {
       // Online covers are served through the app's cover cache (another origin), which
       // makes the shown image unreadable. A CORS copy of the cached image is readable.
-      if (!/^https:/.test(imgElement.src)) return;
+      // Covers of local files come from chainsaw-media:// already, which allows CORS.
+      const src = imgElement.src;
+      const isAppMedia = /^chainsaw-media:/.test(src);
+      if (!isAppMedia && !/^https:/.test(src)) return;
       const copy = new Image();
       copy.crossOrigin = 'anonymous';
       copy.onload = () => {
@@ -60,7 +63,9 @@ class AudioVisualizer {
           this._applyPalette(this._readPixels(copy));
         } catch (err) {}
       };
-      copy.src = window.chainsawAPI?.mediaUrl?.('cover', imgElement.src) || `chainsaw-media://cover/?u=${encodeURIComponent(imgElement.src)}`;
+      copy.src = isAppMedia
+        ? src
+        : (window.chainsawAPI?.mediaUrl?.('cover', src) || `chainsaw-media://cover/?u=${encodeURIComponent(src)}`);
       return;
     }
     this._applyPalette(imgData);

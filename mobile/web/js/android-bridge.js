@@ -29,8 +29,9 @@
   const cleanQuery = (q) => (typeof q === 'string' ? q.trim().slice(0, 300) : '');
 
   // ── Media URLs (the desktop chainsaw-media:// protocol) ──────────
-  // Served by ChainsawWebViewClient under the page's own origin
-  const MEDIA_ROUTES = { local: ['local', 'p'], remote: ['remote', 'u'], cover: ['cover', 'u'] };
+  // Served by ChainsawWebViewClient under the page's own origin. There is no 'remote'
+  // route: on Android the music plays natively (native-audio.js), not in the page.
+  const MEDIA_ROUTES = { local: ['local', 'p'], cover: ['cover', 'u'] };
   function mediaUrl(kind, value) {
     const route = MEDIA_ROUTES[kind];
     if (!route) return null;
@@ -159,7 +160,7 @@
   let pendingLibrary = null;
   let libraryWrite = null;
   async function saveUserData(data) {
-    pendingLibrary = JSON.stringify(data, null, 2);
+    pendingLibrary = JSON.stringify(data); // compact: written often
     if (!libraryWrite) {
       libraryWrite = (async () => {
         while (pendingLibrary !== null) {
@@ -518,6 +519,9 @@
 
     selectFolderDialog: () => native('pickFolder').then((r) => (r && r.uri) || null),
     scanFolder,
+    forgetFolder: (folder) => (typeof folder === 'string' && folder.startsWith('content://')
+      ? native('forgetFolder', { uri: folder }).then(() => true, () => false)
+      : Promise.resolve(false)),
 
     loadUserData,
     saveUserData,
