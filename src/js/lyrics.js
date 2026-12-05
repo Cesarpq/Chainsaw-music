@@ -87,20 +87,24 @@ class LyricsEngine {
         url += `&duration=${Math.round(duration)}`;
       }
 
-      let res = await fetch(url, { signal: AbortSignal.timeout(6000) });
       let data = null;
+      try {
+        const res = await fetch(url, { signal: AbortSignal.timeout(6000) });
+        if (res.ok) data = await res.json();
+      } catch (e) {
+        // Timed out or failed: the search below may still find them
+      }
+      if (isStale()) return;
 
-      if (res.ok) {
-        data = await res.json();
-      } else {
-        // Fallback: general search query
+      // Fallback: general search query (also when the exact match had no lyrics text)
+      if (!data || (!data.syncedLyrics && !data.plainLyrics && !data.instrumental)) {
         const searchUrl = `https://lrclib.net/api/search?q=${encodeURIComponent(`${title} ${artist}`)}`;
-        const searchRes = await fetch(searchUrl, { signal: AbortSignal.timeout(6000) });
+        const searchRes = await fetch(searchUrl, { signal: AbortSignal.timeout(8000) });
         if (searchRes.ok) {
           const list = await searchRes.json();
           if (Array.isArray(list) && list.length > 0) {
             // Find one with syncedLyrics if possible
-            data = list.find(item => item.syncedLyrics) || list[0];
+            data = list.find(item => item.syncedLyrics) || list.find(item => item.plainLyrics) || data;
           }
         }
       }

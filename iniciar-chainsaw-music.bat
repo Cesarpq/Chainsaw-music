@@ -20,7 +20,7 @@ if not exist "node_modules\.bin\electron.cmd" (
 )
 
 rem Python libraries for online music. Without them only local music works.
-python -c "import yt_dlp, ytmusicapi" >nul 2>nul
+python -c "import yt_dlp, ytmusicapi, mutagen" >nul 2>nul
 if errorlevel 1 (
   where python >nul 2>nul
   if errorlevel 1 (

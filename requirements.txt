@@ -3,3 +3,5 @@
 # kept up to date: Ajustes → Motor de YouTube → Buscar actualización).
 yt-dlp>=2026.10.21
 ytmusicapi>=1.12.3
+# Writes title, artist, album and cover into downloaded songs (optional)
+mutagen>=1.47

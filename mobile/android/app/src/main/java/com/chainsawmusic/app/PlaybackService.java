@@ -497,9 +497,13 @@ public class PlaybackService extends MediaSessionService {
         return true;
     }
 
+    /** Silence this long near the end counts as the end. Shorter gaps are often a dramatic
+     *  pause before a last chord or line, which must not be cut. */
+    private static final long SILENT_ENDING_MS = 3000;
+
     /**
      * Many songs end with seconds of silence. In the last 20 s, once the audio has been
-     * silent for 1.5 s, the song is treated as finished: the next one starts (or fades
+     * silent for 3 s, the song is treated as finished: the next one starts (or fades
      * in), or the end is reported to the page when nothing is prepared.
      */
     private boolean maybeSkipSilentEnding(ExoPlayer p) {
@@ -508,7 +512,7 @@ public class PlaybackService extends MediaSessionService {
         long position = p.getCurrentPosition();
         if (duration == C.TIME_UNSET || duration <= 0 || position < 30000) return false;
         if (duration - position > 20000) return false;
-        if (levels[active].silentMillis() < 1500) return false;
+        if (levels[active].silentMillis() < SILENT_ENDING_MS) return false;
 
         silenceHandledFor = loadId;
         if (nextOnOtherDeck && nextItem != null) {

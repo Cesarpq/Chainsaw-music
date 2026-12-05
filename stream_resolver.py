@@ -397,6 +397,7 @@ def download_track(video_id, output_dir):
 
             uploader = info.get('artist') or info.get('creator') or info.get('uploader') or info.get('channel') or 'Artista'
             cleaned_artist = clean_artist_name(uploader, info.get('title'))
+            tag_download(filename, info, cleaned_artist)
 
             return {
                 'id': video_id,
@@ -414,6 +415,75 @@ def download_track(video_id, output_dir):
             }
     except Exception as e:
         return {'error': str(e)}
+
+COVER_MAX_BYTES = 5 * 1024 * 1024
+JPEG_MAGIC = bytes([0xFF, 0xD8])
+PNG_MAGIC = bytes([0x89, 0x50, 0x4E, 0x47, 0x0D, 0x0A, 0x1A, 0x0A])
+
+def _fetch_cover(url):
+    """A JPEG or PNG cover (the formats MP4 tags accept), or None."""
+    import urllib.request
+    try:
+        req = urllib.request.Request(url, headers={'User-Agent': 'Mozilla/5.0'})
+        with urllib.request.urlopen(req, timeout=15) as res:
+            data = res.read(COVER_MAX_BYTES + 1)
+    except Exception:
+        return None
+    if len(data) > COVER_MAX_BYTES:
+        return None
+    if data[:2] == JPEG_MAGIC:
+        return data, 'jpeg'
+    if data[:8] == PNG_MAGIC:
+        return data, 'png'
+    return None
+
+def tag_download(path, info, artist):
+    """Writes title, artist, album, year and cover into a downloaded .m4a, so the file
+    shows its song (not 'Title-videoId') in the app after a re-scan and in other players.
+    Needs mutagen; without it, or for other formats, the file is left as it is."""
+    if not path or not path.lower().endswith('.m4a') or not os.path.exists(path):
+        return
+    try:
+        from mutagen.mp4 import MP4, MP4Cover
+    except Exception:
+        return
+    try:
+        audio = MP4(path)
+        if audio.tags is None:
+            audio.add_tags()
+        title = info.get('track') or info.get('title')
+        if title:
+            audio.tags['©nam'] = [title]
+        if artist:
+            audio.tags['©ART'] = [artist]
+        if info.get('album'):
+            audio.tags['©alb'] = [info['album']]
+        year = info.get('release_year') or (str(info.get('upload_date') or '')[:4] or None)
+        if year:
+            audio.tags['©day'] = [str(year)]
+
+        # Largest thumbnails first; YouTube Music's square covers are usually JPEG
+        urls = [t.get('url') for t in reversed(info.get('thumbnails') or []) if t.get('url')]
+        if info.get('thumbnail'):
+            urls.insert(0, info['thumbnail'])
+        if info.get('id'):
+            urls.append(f"https://i.ytimg.com/vi/{info['id']}/hqdefault.jpg")
+        seen = set()
+        for url in urls:
+            if url in seen:
+                continue
+            seen.add(url)
+            if len(seen) > 4:
+                break
+            cover = _fetch_cover(url)
+            if cover:
+                data, kind = cover
+                fmt = MP4Cover.FORMAT_JPEG if kind == 'jpeg' else MP4Cover.FORMAT_PNG
+                audio.tags['covr'] = [MP4Cover(data, imageformat=fmt)]
+                break
+        audio.save()
+    except Exception:
+        pass  # tags are a nicety: the download itself already succeeded
 
 _stdout_lock = threading.Lock()
 

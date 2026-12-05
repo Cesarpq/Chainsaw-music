@@ -38,6 +38,7 @@ chaquopy {
         pip {
             install "yt-dlp>=2026.10.26"
             install "ytmusicapi>=1.12.3"
+            install "mutagen>=1.47"
         }
     }
 }

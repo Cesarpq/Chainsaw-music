@@ -276,6 +276,7 @@ class ChainsawApp {
     if (viewName !== 'albumDetail' && viewName !== 'artist') this._detailCurrent = null;
     this.activeView = viewName;
     this.selectedPlaylistId = playlistId;
+    this._refreshBulkButtons();
 
     document.querySelectorAll('.nav-item').forEach(item => {
       if (item.getAttribute('data-view') === viewName) {
@@ -638,6 +639,7 @@ class ChainsawApp {
 
   _showCollection({ title, subtitle, thumbnail, tracks, playLabel, artistId, sourceId, description }) {
     this.currentAlbum = { title, tracks, thumbnail, sourceId, description };
+    this._refreshBulkButtons();
     const coverEl = document.getElementById('albumDetailCover');
     coverEl.onerror = () => { coverEl.src = 'assets/default-cover.svg'; };
     coverEl.src = thumbnail || 'assets/default-cover.svg';
@@ -1176,11 +1178,39 @@ class ChainsawApp {
   }
 
   // "Descargar todo": one song at a time; clicking again cancels after the current one
-  async downloadAll(songs, button) {
-    if (this._bulkDownload) {
-      this._bulkDownload.cancelled = true;
+  // "Descargar todo" of a playlist or album. One list downloads at a time: pressing it
+  // on another list queues that one, pressing it again on a running or queued list
+  // cancels it. `key` names the list ('pl:<id>' or 'col:<id>').
+  async downloadAll(songs, button, key) {
+    const running = this._bulkDownload;
+    if (running && running.key === key) {
+      running.cancelled = true;
       return;
     }
+    this._bulkQueue = this._bulkQueue || [];
+    const queuedAt = this._bulkQueue.findIndex(j => j.key === key);
+    if (queuedAt >= 0) {
+      this._bulkQueue.splice(queuedAt, 1);
+      this._refreshBulkButtons();
+      this._showToast('Descarga quitada de la cola');
+      return;
+    }
+    if (running) {
+      this._bulkQueue.push({ songs: [...songs], key });
+      this._refreshBulkButtons();
+      this._showToast('En cola: se descargará cuando termine la descarga en curso');
+      return;
+    }
+
+    await this._runBulkDownload(songs, key);
+    while (this._bulkQueue.length > 0) {
+      const next = this._bulkQueue.shift();
+      await this._runBulkDownload(next.songs, next.key);
+    }
+    this._refreshBulkButtons();
+  }
+
+  async _runBulkDownload(songs, key) {
     const isDone = (s) => this.userData.downloads?.some(d => (d.id || d.videoId) === (s.id || s.videoId));
     const pending = songs.filter(s => s.videoId && !isDone(s) && !this.downloadingIds.has(s.id || s.videoId));
     if (pending.length === 0) {
@@ -1188,20 +1218,45 @@ class ChainsawApp {
       return;
     }
 
-    const job = this._bulkDownload = { cancelled: false };
-    const label = button?.querySelector('span');
-    const originalText = label?.textContent;
+    const job = this._bulkDownload = { cancelled: false, key, done: 0, total: pending.length };
     let ok = 0;
     let failed = 0;
     for (let i = 0; i < pending.length && !job.cancelled; i++) {
-      if (label) label.textContent = `Descargando ${i + 1}/${pending.length} · Cancelar`;
+      job.done = i;
+      this._refreshBulkButtons();
       if (await this.handleDownload(pending[i], null, { quiet: true })) ok++;
       else failed++;
     }
     this._bulkDownload = null;
-    if (label) label.textContent = originalText;
+    this._refreshBulkButtons();
     if (this.activeView === 'downloads') this._renderDownloads();
     this._showToast(`${job.cancelled ? 'Descarga cancelada: ' : ''}${ok} de ${pending.length} canciones descargadas${failed ? ` (${failed} fallaron)` : ''}`);
+  }
+
+  // The list the playlist / album screen is showing now, as a downloadAll key
+  _shownListKey(buttonId) {
+    if (buttonId === 'btnDownloadPlaylist') return this.selectedPlaylistId ? `pl:${this.selectedPlaylistId}` : null;
+    const album = this.currentAlbum;
+    return album ? `col:${album.sourceId || album.title}` : null;
+  }
+
+  // The two "Descargar todo" buttons are shared by every playlist and album: each shows
+  // the state of the list on screen (downloading, queued or idle)
+  _refreshBulkButtons() {
+    ['btnDownloadPlaylist', 'btnDownloadCollection'].forEach((id) => {
+      const label = document.getElementById(id)?.querySelector('span');
+      if (!label) return;
+      if (label.dataset.idleText === undefined) label.dataset.idleText = label.textContent;
+      const key = this._shownListKey(id);
+      const job = this._bulkDownload;
+      if (job && job.key === key) {
+        label.textContent = `Descargando ${job.done + 1}/${job.total} · Cancelar`;
+      } else if ((this._bulkQueue || []).some(j => j.key === key)) {
+        label.textContent = 'En cola · Quitar';
+      } else {
+        label.textContent = label.dataset.idleText;
+      }
+    });
   }
 
   async handleDeleteDownload(song) {
@@ -3307,11 +3362,12 @@ class ChainsawApp {
     document.getElementById('playlistCover')?.addEventListener('click', coverMenu);
     document.getElementById('btnDownloadPlaylist')?.addEventListener('click', (e) => {
       const pl = this.userData.playlists.find(p => p.id === this.selectedPlaylistId);
-      if (pl) this.downloadAll(pl.songs, e.currentTarget);
+      if (pl) this.downloadAll(pl.songs, e.currentTarget, `pl:${pl.id}`);
     });
     document.getElementById('btnSaveCollection')?.addEventListener('click', () => this.saveCurrentCollection());
     document.getElementById('btnDownloadCollection')?.addEventListener('click', (e) => {
-      if (this.currentAlbum) this.downloadAll(this.currentAlbum.tracks, e.currentTarget);
+      const album = this.currentAlbum;
+      if (album) this.downloadAll(album.tracks, e.currentTarget, `col:${album.sourceId || album.title}`);
     });
 
     const modalAddToPl = document.getElementById('addToPlaylistModal');
