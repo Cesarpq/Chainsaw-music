@@ -148,3 +148,16 @@
   color: #34d399;
   font-weight: 600;
 }
+
+/* Name field for saving the current equalizer as the user's own preset */
+.eq-preset-input {
+  width: 150px;
+  cursor: text;
+  color: var(--text-main);
+  outline: none;
+  font-family: inherit;
+}
+
+.eq-preset-input:focus {
+  border-color: var(--accent, #E8432B);
+}

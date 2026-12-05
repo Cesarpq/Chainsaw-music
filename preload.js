@@ -1,4 +1,4 @@
-const { contextBridge, ipcRenderer } = require('electron');
+const { contextBridge, ipcRenderer, webUtils } = require('electron');
 
 // Subscribes to a main-process event and returns a function that unsubscribes.
 // The raw IPC event is never passed to the page.
@@ -66,6 +66,14 @@ contextBridge.exposeInMainWorld('chainsawAPI', {
   selectFolderDialog: () => ipcRenderer.invoke('select-folder-dialog'),
   scanFolder: (folderPath) => ipcRenderer.invoke('scan-folder', folderPath),
   forgetFolder: (folderPath) => ipcRenderer.invoke('forget-folder', folderPath),
+  setCloseToTray: (enabled) => ipcRenderer.invoke('set-close-to-tray', !!enabled),
+  // Files and folders dropped on the window: their paths (the page can't see them)
+  addDroppedFiles: (files) => {
+    const paths = Array.from(files || []).slice(0, 500).map((file) => {
+      try { return webUtils.getPathForFile(file); } catch (e) { return ''; }
+    }).filter(Boolean);
+    return paths.length ? ipcRenderer.invoke('add-dropped-paths', paths) : Promise.resolve({ songs: [], folders: [] });
+  },
 
   // Persistent User Data (Library, Playlists, Settings)
   loadUserData: () => ipcRenderer.invoke('load-user-data'),

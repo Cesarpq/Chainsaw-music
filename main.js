@@ -958,6 +958,9 @@ async function scanFolderSongs(folderPath) {
 }
 
 const CLOSE_FLUSH_TIMEOUT_MS = 1500;
+let closeToTray = false;   // Ajustes → Al cerrar la ventana
+let isQuitting = false;    // "Salir" (tray) or app.quit(): the window really closes
+let trayHintShown = false;
 let closeFlushDone = null; // set while the window waits for the page's last save
 
 function createWindow() {
@@ -1000,6 +1003,21 @@ function createWindow() {
   // for a second, see _saveUserData in app.js). Waits at most CLOSE_FLUSH_TIMEOUT_MS.
   let flushedBeforeClose = false;
   mainWindow.on('close', (event) => {
+    // "Seguir en la bandeja": the window hides and the music goes on
+    if (closeToTray && !isQuitting && tray) {
+      event.preventDefault();
+      mainWindow.hide();
+      sendPlayerCommand('flush');
+      if (!trayHintShown && process.platform === 'win32') {
+        trayHintShown = true;
+        tray.displayBalloon({
+          title: 'Chainsaw Music sigue sonando',
+          content: 'La app está en la bandeja. Para salir, usa "Salir" en su icono.',
+          iconType: 'info'
+        });
+      }
+      return;
+    }
     if (flushedBeforeClose || mainWindow.webContents.isDestroyed() || mainWindow.webContents.isCrashed()) return;
     event.preventDefault();
     flushedBeforeClose = true;
@@ -1012,6 +1030,8 @@ function createWindow() {
     };
     sendPlayerCommand('flush');
   });
+
+  mainWindow.on('show', () => updateThumbar()); // the buttons need a visible window
 
   mainWindow.once('ready-to-show', () => {
     mainWindow.show();
@@ -1059,6 +1079,7 @@ app.whenReady().then(() => {
 });
 
 app.on('before-quit', () => {
+  isQuitting = true;
   if (approvalsSaveTimer) saveApprovalsNow();
   // Otherwise Windows may keep showing the tray icon until the mouse passes over it
   if (tray) tray.destroy();
@@ -1099,7 +1120,25 @@ function showMainWindow() {
 // "&" marks a keyboard shortcut in Windows menus; double it to show it literally
 const menuText = (text) => String(text || '').replace(/&/g, '&&');
 
+// Previous / play-pause / next on the window's taskbar thumbnail (Windows)
+const thumbIcon = (name) => nativeImage.createFromPath(path.join(__dirname, 'src', 'assets', `thumb-${name}.png`));
+function updateThumbar() {
+  if (process.platform !== 'win32' || !mainWindow || mainWindow.isDestroyed() || !mainWindow.isVisible()) return;
+  const { isPlaying } = trayState;
+  mainWindow.setThumbarButtons([
+    { tooltip: 'Anterior', icon: thumbIcon('prev'), click: () => sendPlayerCommand('prev') },
+    { tooltip: isPlaying ? 'Pausar' : 'Reproducir', icon: thumbIcon(isPlaying ? 'pause' : 'play'), click: () => sendPlayerCommand('toggle') },
+    { tooltip: 'Siguiente', icon: thumbIcon('next'), click: () => sendPlayerCommand('next') }
+  ]);
+}
+
+handleIpc('set-close-to-tray', (event, enabled) => {
+  closeToTray = !!enabled;
+  return closeToTray;
+});
+
 function updateTray() {
+  updateThumbar();
   if (!tray) return;
   const { title, artist, isPlaying } = trayState;
   const nowPlaying = title ? `${title}${artist ? ' — ' + artist : ''}` : 'Chainsaw Music';
@@ -1707,7 +1746,7 @@ function oneShotCall(payload) {
 }
 
 const BROWSE_ACTIONS = new Set(['artist', 'radio', 'home', 'moods', 'mood_playlists', 'playlist', 'suggestions']);
-const SEARCH_FILTERS = new Set(['songs', 'albums', 'artists']);
+const SEARCH_FILTERS = new Set(['songs', 'albums', 'artists', 'playlists']);
 const MAX_QUERY_LENGTH = 300;
 
 const isBrowseId = isOpaqueId;
@@ -1829,6 +1868,38 @@ handleIpc('select-folder-dialog', async () => {
 });
 
 // IPC Scan Local Folder: only folders the user picked (now or in an earlier session)
+// Files and folders dropped on the window. Audio files are approved and returned as
+// songs; a folder is only added after the user confirms it in a dialog of this process
+// (the page alone can't widen what may be read).
+handleIpc('add-dropped-paths', async (event, paths) => {
+  const result = { songs: [], folders: [] };
+  if (!Array.isArray(paths)) return result;
+  for (const p of paths.slice(0, 500)) {
+    if (typeof p !== 'string' || !p || !path.isAbsolute(p)) continue;
+    const stats = await fs.promises.stat(p).catch(() => null);
+    if (!stats) continue;
+    if (stats.isDirectory()) {
+      const answer = await dialog.showMessageBox(mainWindow, {
+        type: 'question',
+        buttons: ['Añadir carpeta', 'Cancelar'],
+        defaultId: 0,
+        cancelId: 1,
+        title: 'Añadir carpeta de música',
+        message: `¿Añadir la carpeta "${path.basename(p) || p}" a tu música local?`,
+        detail: p
+      });
+      if (answer.response === 0) {
+        approveFolder(p);
+        result.folders.push(p);
+      }
+    } else if (stats.isFile() && MEDIA_MIME_TYPES[path.extname(p).toLowerCase()]) {
+      approveFile(p);
+      result.songs.push(await extractAudioMetadata(p, stats));
+    }
+  }
+  return result;
+});
+
 // A folder the user removed from the local library: its files may no longer be served
 handleIpc('forget-folder', async (event, folderPath) => {
   if (typeof folderPath !== 'string' || !folderPath) return false;

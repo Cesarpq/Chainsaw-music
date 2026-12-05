@@ -6,7 +6,9 @@ import android.content.Context;
 import android.content.Intent;
 import android.os.Handler;
 import android.os.Looper;
+import android.net.Uri;
 import android.os.SystemClock;
+import android.util.Pair;
 import androidx.annotation.NonNull;
 import androidx.annotation.Nullable;
 import androidx.annotation.OptIn;
@@ -24,13 +26,22 @@ import androidx.media3.exoplayer.ExoPlayer;
 import androidx.media3.exoplayer.audio.AudioSink;
 import androidx.media3.exoplayer.audio.DefaultAudioSink;
 import androidx.media3.exoplayer.source.DefaultMediaSourceFactory;
+import androidx.media3.session.LibraryResult;
 import androidx.media3.session.MediaController;
+import androidx.media3.session.MediaLibraryService;
 import androidx.media3.session.MediaSession;
-import androidx.media3.session.MediaSessionService;
+import androidx.media3.session.SessionError;
 import androidx.media3.session.SessionToken;
+import com.google.common.collect.ImmutableList;
+import com.google.common.util.concurrent.Futures;
 import com.google.common.util.concurrent.ListenableFuture;
+import com.google.common.util.concurrent.ListeningExecutorService;
+import com.google.common.util.concurrent.MoreExecutors;
 import java.util.ArrayList;
+import java.util.Collections;
 import java.util.List;
+import java.util.concurrent.Executors;
+import org.json.JSONObject;
 
 /**
  * Plays the music natively (Media3 / ExoPlayer) in a foreground service, so it keeps
@@ -48,7 +59,7 @@ import java.util.List;
  * Closing the app from the recent apps list stops the music.
  */
 @OptIn(markerClass = UnstableApi.class)
-public class PlaybackService extends MediaSessionService {
+public class PlaybackService extends MediaLibraryService {
 
     /** Implemented by ChainsawPlugin. Called on the main thread. */
     interface Events {
@@ -73,7 +84,19 @@ public class PlaybackService extends MediaSessionService {
     private final NormalizerProcessor[] normalizers = new NormalizerProcessor[2];
     private int silenceHandledFor = -1; // loadId whose silent ending was already skipped
     private int active = 0;
-    private MediaSession session;
+    private MediaLibrarySession session;
+
+    // ── Android Auto / media browsers ──────────────────────────────
+    // A car opens the service without the page, so a song chosen there plays from a queue
+    // kept here (see startCarQueue). While it is active the page's own "next song" is
+    // ignored; the page takes over again as soon as it loads a song itself.
+    private CarLibrary carLibrary;
+    private final ListeningExecutorService carPool = MoreExecutors.listeningDecorator(Executors.newSingleThreadExecutor());
+    private List<JSONObject> carSongs;     // null: the page drives playback
+    private int carIndex;
+    private int carToken;                  // a newer choice cancels slower stream lookups
+    private boolean carLoading;            // the first song's stream is being found
+    private static final String CAR_NEXT_PREFIX = "car:";
     private final Handler main = new Handler(Looper.getMainLooper());
 
     /** Increases with every song the player starts; the page ignores older states. */
@@ -193,7 +216,8 @@ public class PlaybackService extends MediaSessionService {
             .setFlags(Intent.FLAG_ACTIVITY_SINGLE_TOP | Intent.FLAG_ACTIVITY_CLEAR_TOP);
         PendingIntent openApp = PendingIntent.getActivity(this, 0, open,
             PendingIntent.FLAG_IMMUTABLE | PendingIntent.FLAG_UPDATE_CURRENT);
-        session = new MediaSession.Builder(this, sessionPlayer(decks[active]))
+        carLibrary = new CarLibrary(this);
+        session = new MediaLibrarySession.Builder(this, sessionPlayer(decks[active]), libraryCallback)
             .setSessionActivity(openApp)
             .build();
         addSession(session);
@@ -261,7 +285,195 @@ public class PlaybackService extends MediaSessionService {
             @Override public void seekToNextMediaItem() { nextFromSession(); }
             @Override public void seekToPrevious() { previousFromSession(); }
             @Override public void seekToPreviousMediaItem() { previousFromSession(); }
+
+            // Songs chosen in Android Auto (or another media browser) arrive here as
+            // library items without a stream: they become the service's own queue
+            @Override public void setMediaItems(@NonNull List<MediaItem> items) { startCarQueue(items, 0, 0); }
+            @Override public void setMediaItems(@NonNull List<MediaItem> items, boolean resetPosition) { startCarQueue(items, 0, 0); }
+            @Override public void setMediaItems(@NonNull List<MediaItem> items, int startIndex, long startPositionMs) {
+                startCarQueue(items, startIndex, startPositionMs == C.TIME_UNSET ? 0 : startPositionMs);
+            }
+            @Override public void setMediaItem(@NonNull MediaItem item) { startCarQueue(Collections.singletonList(item), 0, 0); }
+            @Override public void setMediaItem(@NonNull MediaItem item, long startPositionMs) { startCarQueue(Collections.singletonList(item), 0, startPositionMs); }
+            @Override public void setMediaItem(@NonNull MediaItem item, boolean resetPosition) { startCarQueue(Collections.singletonList(item), 0, 0); }
+            @Override public void addMediaItems(@NonNull List<MediaItem> items) { appendToCarQueue(items); }
+            @Override public void addMediaItems(int index, @NonNull List<MediaItem> items) { appendToCarQueue(items); }
+            @Override public void addMediaItem(@NonNull MediaItem item) { appendToCarQueue(Collections.singletonList(item)); }
+            @Override public void addMediaItem(int index, @NonNull MediaItem item) { appendToCarQueue(Collections.singletonList(item)); }
+
+            // After choosing a song the session asks to prepare and play at once; the old
+            // song must not resume meanwhile (loadCarSong starts the new one by itself)
+            @Override public void prepare() { if (!carLoading) super.prepare(); }
+            @Override public void play() { if (!carLoading) super.play(); }
         };
+    }
+
+    // ── Library for Android Auto ───────────────────────────────────
+    private final MediaLibrarySession.Callback libraryCallback = new MediaLibrarySession.Callback() {
+        @NonNull
+        @Override
+        public ListenableFuture<LibraryResult<MediaItem>> onGetLibraryRoot(@NonNull MediaLibrarySession session,
+                @NonNull MediaSession.ControllerInfo browser, @Nullable LibraryParams params) {
+            return Futures.immediateFuture(LibraryResult.ofItem(carLibrary.root(), params));
+        }
+
+        @NonNull
+        @Override
+        public ListenableFuture<LibraryResult<ImmutableList<MediaItem>>> onGetChildren(@NonNull MediaLibrarySession session,
+                @NonNull MediaSession.ControllerInfo browser, @NonNull String parentId, int page, int pageSize,
+                @Nullable LibraryParams params) {
+            return carPool.submit(() -> {
+                List<MediaItem> all = carLibrary.children(parentId);
+                int from = Math.max(0, page) * Math.max(1, pageSize);
+                int to = Math.min(all.size(), from + Math.max(1, pageSize));
+                List<MediaItem> slice = from >= all.size() ? Collections.emptyList() : all.subList(from, to);
+                return LibraryResult.ofItemList(ImmutableList.copyOf(slice), params);
+            });
+        }
+
+        @NonNull
+        @Override
+        public ListenableFuture<LibraryResult<MediaItem>> onGetItem(@NonNull MediaLibrarySession session,
+                @NonNull MediaSession.ControllerInfo browser, @NonNull String mediaId) {
+            return carPool.submit(() -> {
+                MediaItem item = carLibrary.item(mediaId);
+                return item != null ? LibraryResult.ofItem(item, null) : LibraryResult.ofError(SessionError.ERROR_BAD_VALUE);
+            });
+        }
+
+        // Items keep their library id; startCarQueue finds their streams
+        @NonNull
+        @Override
+        public ListenableFuture<List<MediaItem>> onAddMediaItems(@NonNull MediaSession mediaSession,
+                @NonNull MediaSession.ControllerInfo controller, @NonNull List<MediaItem> mediaItems) {
+            return Futures.immediateFuture(mediaItems);
+        }
+
+        // One song chosen in the car: the rest of its list follows it
+        @NonNull
+        @Override
+        public ListenableFuture<MediaSession.MediaItemsWithStartPosition> onSetMediaItems(@NonNull MediaSession mediaSession,
+                @NonNull MediaSession.ControllerInfo controller, @NonNull List<MediaItem> mediaItems, int startIndex,
+                long startPositionMs) {
+            return carPool.submit(() -> {
+                if (mediaItems.size() == 1) {
+                    Pair<List<MediaItem>, Integer> list = carLibrary.listOf(mediaItems.get(0).mediaId);
+                    if (list != null) return new MediaSession.MediaItemsWithStartPosition(list.first, list.second, startPositionMs);
+                }
+                return new MediaSession.MediaItemsWithStartPosition(mediaItems, startIndex, startPositionMs);
+            });
+        }
+
+        // "Play" from the car or a headset with nothing loaded: the last session's queue
+        @NonNull
+        @Override
+        public ListenableFuture<MediaSession.MediaItemsWithStartPosition> onPlaybackResumption(@NonNull MediaSession mediaSession,
+                @NonNull MediaSession.ControllerInfo controller) {
+            return carPool.submit(() -> {
+                Object[] last = carLibrary.lastPlayback();
+                if (last == null) throw new IllegalStateException("Nothing to resume");
+                @SuppressWarnings("unchecked") List<MediaItem> items = (List<MediaItem>) last[0];
+                return new MediaSession.MediaItemsWithStartPosition(items, (Integer) last[1], (Long) last[2]);
+            });
+        }
+    };
+
+    // ── The service's own queue (songs chosen in the car) ──────────
+    boolean inCarQueue() {
+        return carSongs != null;
+    }
+
+    /** The page loaded a song itself: it drives playback again. */
+    void leaveCarQueue() {
+        carLoading = false;
+        if (carSongs == null) return;
+        carSongs = null;
+        carToken++;
+    }
+
+    private void startCarQueue(List<MediaItem> items, int startIndex, long startMs) {
+        List<JSONObject> songs = new ArrayList<>();
+        int index = 0;
+        for (int i = 0; i < items.size(); i++) {
+            JSONObject song = songOf(items.get(i));
+            if (song == null) continue;
+            if (i == startIndex) index = songs.size();
+            songs.add(song);
+        }
+        if (songs.isEmpty()) return;
+        finishFade();
+        clearNext();
+        decks[active].stop();
+        decks[active].clearMediaItems();
+        carSongs = songs;
+        carLoading = true;
+        loadCarSong(index, Math.max(0, startMs), 0);
+    }
+
+    private void appendToCarQueue(List<MediaItem> items) {
+        if (carSongs == null) {
+            startCarQueue(items, 0, 0);
+            return;
+        }
+        for (MediaItem item : items) {
+            JSONObject song = songOf(item);
+            if (song != null) carSongs.add(song);
+        }
+        if (nextItem == null) prepareCarNext();
+    }
+
+    @Nullable
+    private JSONObject songOf(MediaItem item) {
+        try {
+            String json = item.mediaMetadata.extras != null ? item.mediaMetadata.extras.getString("songJson") : null;
+            if (json != null) return new JSONObject(json);
+        } catch (Exception ignored) {}
+        return item.mediaId.isEmpty() ? null : carLibrary.song(item.mediaId);
+    }
+
+    /** Finds the song's stream (off the main thread) and plays it; unplayable songs are skipped. */
+    private void loadCarSong(int index, long startMs, int skipped) {
+        List<JSONObject> songs = carSongs;
+        if (songs == null || index < 0 || index >= songs.size() || skipped > 5) {
+            carLoading = false; // nothing playable
+            return;
+        }
+        final int token = ++carToken;
+        JSONObject song = songs.get(index);
+        carPool.execute(() -> {
+            Uri uri = carLibrary.playableUri(song);
+            main.post(() -> {
+                if (token != carToken || carSongs != songs) return;
+                if (uri == null) {
+                    loadCarSong(index + 1, 0, skipped + 1);
+                    return;
+                }
+                carIndex = index;
+                carLoading = false;
+                load(carItem(song, uri), startMs, true);
+                prepareCarNext();
+            });
+        });
+    }
+
+    /** The song after the current one is loaded ahead, as the page does (gapless / crossfade). */
+    private void prepareCarNext() {
+        List<JSONObject> songs = carSongs;
+        int next = carIndex + 1;
+        if (songs == null || next >= songs.size()) return;
+        final int token = carToken;
+        JSONObject song = songs.get(next);
+        carPool.execute(() -> {
+            Uri uri = carLibrary.playableUri(song);
+            main.post(() -> {
+                if (token != carToken || carSongs != songs || uri == null || carIndex + 1 != next) return;
+                prepareNext(carItem(song, uri), CAR_NEXT_PREFIX + next);
+            });
+        });
+    }
+
+    private static MediaItem carItem(JSONObject song, Uri uri) {
+        return new MediaItem.Builder().setUri(uri).setMediaMetadata(CarLibrary.metadata(song)).build();
     }
 
     // ── Next / previous from the notification, lock screen or headset ──
@@ -281,6 +493,10 @@ public class PlaybackService extends MediaSessionService {
             advanced(id); // the page follows as after a song that ended
             return;
         }
+        if (carSongs != null) { // the car's queue: the next stream is still being found
+            if (carIndex + 1 < carSongs.size()) loadCarSong(carIndex + 1, 0, 0);
+            return;
+        }
         wakePageFor("next");
     }
 
@@ -288,6 +504,11 @@ public class PlaybackService extends MediaSessionService {
         ExoPlayer p = decks[active];
         if (p.getCurrentPosition() > 3000) { // same rule as the page: restart the song
             p.seekTo(0);
+            return;
+        }
+        if (carSongs != null) {
+            if (carIndex > 0) loadCarSong(carIndex - 1, 0, 0);
+            else p.seekTo(0);
             return;
         }
         wakePageFor("prev");
@@ -551,6 +772,13 @@ public class PlaybackService extends MediaSessionService {
     }
 
     private void advanced(String id) {
+        // A song of the car's queue began by itself: load the one after it
+        if (carSongs != null && id != null && id.startsWith(CAR_NEXT_PREFIX)) {
+            try {
+                carIndex = Integer.parseInt(id.substring(CAR_NEXT_PREFIX.length()));
+                prepareCarNext();
+            } catch (NumberFormatException ignored) {}
+        }
         Events e = events;
         if (e != null) e.onAdvanced(id, loadId);
         notifyState();
@@ -563,7 +791,7 @@ public class PlaybackService extends MediaSessionService {
 
     @Nullable
     @Override
-    public MediaSession onGetSession(@NonNull MediaSession.ControllerInfo controllerInfo) {
+    public MediaLibrarySession onGetSession(@NonNull MediaSession.ControllerInfo controllerInfo) {
         return session;
     }
 
@@ -579,6 +807,7 @@ public class PlaybackService extends MediaSessionService {
         fadeTo = null;
         nextItem = null;
         nextId = null;
+        leaveCarQueue();
         for (ExoPlayer p : decks) {
             if (p == null) continue;
             p.pause();
@@ -594,6 +823,7 @@ public class PlaybackService extends MediaSessionService {
         instance = null;
         disconnect();
         main.removeCallbacks(ticker);
+        carPool.shutdownNow();
         if (session != null) {
             session.release();
             session = null;

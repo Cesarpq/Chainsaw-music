@@ -183,6 +183,16 @@ class ChainsawApp {
     this._setupNowPlaying();
     this._setupTrayAndMini();
     this._setupSettings();
+    this._setupShortcutsHelp();
+    this._setupCloseBehavior();
+    this._setupFileDrop();
+    // Android: a YouTube link shared from another app
+    window.chainsawAPI?.onSharedText?.((text) => {
+      const url = (String(text).match(/https?:\/\/\S+/) || [])[0];
+      const link = url && this._parseYouTubeLink(url);
+      if (link) this._openYouTubeLink(link);
+      else this._showToast('Solo se pueden abrir enlaces de YouTube o YouTube Music');
+    });
     window.addEventListener('beforeunload', () => this._flushListening());
     this._loadHome(); // not awaited: the recommendations arrive while the app is usable
 
@@ -262,6 +272,10 @@ class ChainsawApp {
       this.playQueue(this._applyListView('downloads', this.userData.downloads || []), 0);
     });
 
+    document.getElementById('btnDeleteDownloads')?.addEventListener('click', (e) => {
+      const r = e.currentTarget.getBoundingClientRect();
+      this._openDeleteDownloadsMenu(r.left, r.bottom + 4);
+    });
     document.getElementById('btnOpenDownloadsFolder')?.addEventListener('click', () => {
       window.chainsawAPI?.openDownloadsFolder();
     });
@@ -511,6 +525,12 @@ class ChainsawApp {
 
   async executeSearch(query) {
     if (!query) return;
+    // A pasted YouTube / YouTube Music link opens the song or playlist directly
+    const link = this._parseYouTubeLink(query);
+    if (link) {
+      this._openYouTubeLink(link);
+      return;
+    }
     this.currentSearchQuery = query;
     // Only the latest search may draw results; the filter can change while one is running
     const searchId = ++this._searchReq;
@@ -525,9 +545,9 @@ class ChainsawApp {
 
     if (titleEl) titleEl.textContent = `Resultados para "${query}"`;
 
-    const showsGrid = filter === 'albums' || filter === 'artists';
+    const showsGrid = filter === 'albums' || filter === 'artists' || filter === 'playlists';
     if (showsGrid) {
-      if (subEl) subEl.textContent = filter === 'albums' ? 'Buscando álbumes oficiales...' : 'Buscando artistas...';
+      if (subEl) subEl.textContent = { albums: 'Buscando álbumes oficiales...', artists: 'Buscando artistas...', playlists: 'Buscando playlists...' }[filter];
       if (tableEl) tableEl.style.display = 'none';
       if (albumsGrid) {
         albumsGrid.style.display = 'grid';
@@ -557,6 +577,14 @@ class ChainsawApp {
         const albums = res?.albums || [];
         if (subEl) subEl.textContent = `${albums.length} álbumes oficiales encontrados`;
         this._renderAlbumsGrid(albums);
+      } else if (filter === 'playlists') {
+        const playlists = (res?.playlists || []).map(p => ({ ...p, kind: 'playlist', subtitle: p.author || 'Playlist' }));
+        if (subEl) subEl.textContent = `${playlists.length} playlists encontradas`;
+        if (playlists.length === 0) {
+          albumsGrid.innerHTML = `<div style="grid-column: 1 / -1; text-align: center; padding: 30px; color: var(--text-dim);">No se encontraron playlists para esta búsqueda.</div>`;
+        } else {
+          this._renderCards(albumsGrid, playlists);
+        }
       } else if (filter === 'artists') {
         const artists = (res?.artists || []).map(a => ({ ...a, kind: 'artist', title: a.name, subtitle: 'Artista' }));
         if (subEl) subEl.textContent = `${artists.length} artistas encontrados`;
@@ -584,6 +612,56 @@ class ChainsawApp {
           ? `${localMatches.length} descargadas • Error en la búsqueda online`
           : 'Error en la búsqueda';
       }
+    }
+  }
+
+  // { videoId } or { playlistId } from a YouTube / YouTube Music link, or null
+  _parseYouTubeLink(text) {
+    let url;
+    try {
+      url = new URL(String(text).trim());
+    } catch (e) {
+      return null;
+    }
+    if (!/^https?:$/.test(url.protocol)) return null;
+    const host = url.hostname.toLowerCase().replace(/^(www|m|music)\./, '');
+    const isVideoId = (id) => /^[A-Za-z0-9_-]{11}$/.test(id || '');
+    let videoId = null;
+    if (host === 'youtu.be') {
+      videoId = url.pathname.slice(1).split('/')[0];
+    } else if (host === 'youtube.com') {
+      videoId = url.searchParams.get('v') || (url.pathname.match(/^\/(shorts|embed|live)\/([^/]+)/) || [])[2];
+    } else {
+      return null;
+    }
+    if (isVideoId(videoId)) return { videoId };
+    const list = url.searchParams.get('list');
+    if (list && /^[A-Za-z0-9_-]{2,64}$/.test(list)) return { playlistId: list };
+    return null;
+  }
+
+  async _openYouTubeLink(link) {
+    this._hideSuggestions();
+    if (link.playlistId) {
+      this.openRemotePlaylist(link.playlistId);
+      return;
+    }
+    this._showToast('Abriendo la canción del enlace…');
+    try {
+      const info = await window.chainsawAPI.resolveStream(link.videoId);
+      const song = {
+        id: link.videoId,
+        videoId: link.videoId,
+        title: info?.title || 'Canción de YouTube',
+        artist: info?.artist || '',
+        album: info?.album || '',
+        duration: Number(info?.duration) || 0,
+        thumbnail: info?.thumbnail || `https://i.ytimg.com/vi/${link.videoId}/hqdefault.jpg`,
+        isOnline: true
+      };
+      this.playFromList([song], 0);
+    } catch (e) {
+      this._showToast('No se pudo abrir ese enlace de YouTube');
     }
   }
 
@@ -877,7 +955,100 @@ class ChainsawApp {
       // Artists known only by name (from statistics): looked up by name
       case 'artistName': this.openArtistFor({ artist: item.title, title: '', videoId: 'by-name' }); break;
       case 'mood': this.showMoodPlaylists(item); break;
+      case 'smart': this.openSmartPlaylist(item.smartId); break;
     }
+  }
+
+  // ════════════════════════════════════════════════════════════════
+  //  Automatic playlists from the listening statistics ("Hechas para ti")
+  // ════════════════════════════════════════════════════════════════
+  // Plays, first and last listen of every song counted in the statistics. Songs counted
+  // before the dates were recorded get them from their monthly buckets.
+  _songListenHistory() {
+    const stats = this._stats();
+    const info = {};
+    Object.entries(stats.months).forEach(([key, bucket]) => {
+      const [y, m] = key.split('-').map(Number);
+      const start = new Date(y, m - 1, 1).getTime();
+      const end = new Date(y, m, 0, 23, 59).getTime();
+      Object.entries(bucket.plays || {}).forEach(([id, n]) => {
+        const e = info[id] || (info[id] = { plays: 0, first: Infinity, last: 0 });
+        e.plays += n;
+        e.first = Math.min(e.first, start);
+        e.last = Math.max(e.last, end);
+      });
+    });
+    Object.entries(info).forEach(([id, e]) => {
+      const song = stats.songs[id];
+      if (!song) { delete info[id]; return; }
+      if (song.firstPlayed) e.first = song.firstPlayed;
+      if (song.lastPlayed) e.last = Math.min(song.lastPlayed, Date.now());
+      e.song = song;
+    });
+    return Object.values(info);
+  }
+
+  _smartPlaylists() {
+    const DAY = 24 * 60 * 60 * 1000;
+    const now = Date.now();
+    const all = this._songListenHistory();
+    const byPlays = (a, b) => b.plays - a.plays;
+    const lists = [
+      {
+        smartId: 'top',
+        title: 'Tus más escuchadas',
+        description: 'Las canciones que más has escuchado',
+        songs: all.filter(e => e.plays >= 2).sort(byPlays)
+      },
+      {
+        smartId: 'new',
+        title: 'Descubrimientos recientes',
+        description: 'Lo que empezaste a escuchar en los últimos 30 días',
+        songs: all.filter(e => now - e.first <= 30 * DAY).sort(byPlays)
+      },
+      {
+        smartId: 'forgotten',
+        title: 'Para recordar',
+        description: 'Te gustaban, pero llevas más de 45 días sin oírlas',
+        songs: all.filter(e => e.plays >= 3 && now - e.last > 45 * DAY).sort(byPlays)
+      }
+    ];
+    return lists
+      .map(l => ({ ...l, songs: l.songs.slice(0, 50).map(e => e.song) }))
+      .filter(l => l.songs.length >= 5);
+  }
+
+  _renderHomeSmart() {
+    const section = document.getElementById('homeSmartSection');
+    if (!section) return;
+    const lists = this._smartPlaylists();
+    section.style.display = lists.length ? '' : 'none';
+    this._renderCards(document.getElementById('homeSmartRow'), lists.map(l => ({
+      kind: 'smart',
+      smartId: l.smartId,
+      title: l.title,
+      subtitle: `${l.songs.length} canciones`,
+      thumbnail: l.songs.find(s => s.thumbnail || s.cover)?.thumbnail || l.songs.find(s => s.cover)?.cover || ''
+    })));
+  }
+
+  openSmartPlaylist(smartId, fromBack = false) {
+    const list = this._smartPlaylists().find(l => l.smartId === smartId);
+    if (!list) {
+      this._showToast('Esa lista todavía no tiene canciones');
+      return;
+    }
+    ++this._albumReq;
+    this._enterDetail('albumDetail', (fb) => this.openSmartPlaylist(smartId, fb), fromBack);
+    this._showCollection({
+      title: list.title,
+      subtitle: `Hecha para ti • ${list.songs.length} canciones`,
+      thumbnail: list.songs.find(s => s.thumbnail)?.thumbnail || '',
+      tracks: list.songs,
+      playLabel: 'Reproducir',
+      sourceId: `smart:${smartId}`,
+      description: list.description
+    });
   }
 
   // ════════════════════════════════════════════════════════════════
@@ -887,6 +1058,7 @@ class ChainsawApp {
     const history = (this.userData.history || []).slice(0, 12);
     document.getElementById('homeRecentSection').style.display = history.length ? '' : 'none';
     this._renderCards(document.getElementById('homeRecentRow'), history);
+    this._renderHomeSmart();
   }
 
   async _loadHome() {
@@ -1183,6 +1355,7 @@ class ChainsawApp {
         if (!this.userData.downloads) this.userData.downloads = [];
         this.userData.downloads.push(downloadedRecord);
         this._cacheCovers([downloadedRecord, song]);
+        this.lyrics?.prefetch(song); // so the lyrics also show without internet
         this._saveUserData();
         this._updateBadges();
         ok = true;
@@ -1323,6 +1496,42 @@ class ChainsawApp {
     }
   }
 
+  _formatBytes(bytes) {
+    if (bytes >= 1024 ** 3) return `${(bytes / 1024 ** 3).toFixed(1)} GB`;
+    if (bytes >= 1024 ** 2) return `${Math.round(bytes / 1024 ** 2)} MB`;
+    return `${Math.max(1, Math.round(bytes / 1024))} KB`;
+  }
+
+  // Removes several downloads at once: the ones the list shows (after a search) or all
+  _openDeleteDownloadsMenu(x, y) {
+    const all = this.userData.downloads || [];
+    if (all.length === 0) return;
+    const shown = this._shownDownloads || all;
+    const entries = [];
+    if (shown.length < all.length) {
+      entries.push({ label: `Eliminar las ${shown.length} que se muestran`, danger: true, run: () => this._deleteDownloads(shown) });
+    }
+    entries.push({ label: `Eliminar todas (${all.length})`, danger: true, run: () => this._deleteDownloads(all) });
+    this._showMenu('Eliminar descargas', 'Los archivos se borran de este equipo', entries, x, y);
+  }
+
+  async _deleteDownloads(songs) {
+    const list = [...songs];
+    if (!list.length || !confirm(`¿Eliminar ${list.length} ${list.length === 1 ? 'descarga' : 'descargas'}? Los archivos se borrarán del disco.`)) return;
+    const removed = new Set();
+    let inUse = 0;
+    for (const song of list) {
+      const ok = !song.path || await window.chainsawAPI?.deleteDownloadedSong(song.path);
+      if (ok) removed.add(song);
+      else inUse++;
+    }
+    this.userData.downloads = (this.userData.downloads || []).filter(d => !removed.has(d));
+    this._saveUserData();
+    this._updateBadges();
+    this._renderDownloads();
+    this._showToast(`${removed.size} ${removed.size === 1 ? 'descarga eliminada' : 'descargas eliminadas'}${inUse ? ` (${inUse} en uso, no se borraron)` : ''}`);
+  }
+
   _renderDownloads() {
     const summary = document.getElementById('downloadsSummaryText');
     const emptyState = document.getElementById('downloadsEmptyState');
@@ -1336,7 +1545,10 @@ class ChainsawApp {
       if (table) table.style.display = 'none';
     } else {
       const shown = this._applyListView('downloads', downloads);
-      if (summary) summary.textContent = this._listSummary(`${downloads.length} canciones disponibles sin conexión`, downloads, shown);
+      this._shownDownloads = shown;
+      const bytes = downloads.reduce((sum, d) => sum + (Number(d.fileSize) || 0), 0);
+      const size = bytes > 0 ? ` · ${this._formatBytes(bytes)}` : '';
+      if (summary) summary.textContent = this._listSummary(`${downloads.length} canciones disponibles sin conexión${size}`, downloads, shown);
       if (emptyState) emptyState.style.display = 'none';
       if (table) table.style.display = 'table';
       this._renderSongTable('downloadsSongList', shown, 'downloads');
@@ -2088,7 +2300,13 @@ class ChainsawApp {
     bucket.artists[artistKey] = (bucket.artists[artistKey] || 0) + 1;
     // Embedded covers of local files are large: keep only image links
     const { cover, ...song } = track;
-    stats.songs[id] = { ...song, cover: cover && !String(cover).startsWith('data:') ? cover : undefined };
+    const now = Date.now();
+    stats.songs[id] = {
+      ...song,
+      cover: cover && !String(cover).startsWith('data:') ? cover : undefined,
+      firstPlayed: stats.songs[id]?.firstPlayed || now, // for the automatic playlists
+      lastPlayed: now
+    };
     stats.artists[artistKey] = {
       name: artistName,
       id: track.artistId || stats.artists[artistKey]?.id || null,
@@ -2383,6 +2601,7 @@ class ChainsawApp {
     this.audio.onPlayStateChange = (isPlaying) => {
       // When playback stopped, to reload old stream links on resume (see togglePlayback)
       this._pausedAt = isPlaying ? 0 : (this._pausedAt || Date.now());
+      if (!isPlaying && this.audio.currentTrack) this._saveUserData(); // remembers the position
       this._syncTray();
       if (isPlaying) {
         btnPlayPause.classList.add('is-playing');
@@ -2422,6 +2641,15 @@ class ChainsawApp {
     };
 
     this.audio.onEnded = async () => {
+      if (this._sleepAtTrackEnd) {
+        this._sleepAtTrackEnd = false;
+        document.querySelectorAll('.sleep-pill').forEach(p => p.classList.remove('active'));
+        document.getElementById('sleepOff')?.classList.add('active');
+        if (this.audio.onPlayStateChange) this.audio.onPlayStateChange(false);
+        this._showToast('Temporizador: la música se detuvo al terminar la canción');
+        this._planNext();
+        return;
+      }
       if (this.repeatMode === 'one') {
         this._startListenSession(this.audio.currentTrack); // each repeat is a new play
         this.audio.seek(0);
@@ -2508,6 +2736,13 @@ class ChainsawApp {
     this._nextPlan = null;
     if (!this.audio.activeDeck.audio.getAttribute('src')) {
       this._renderUpNext();
+      return;
+    }
+    if (this._sleepAtTrackEnd) {
+      // Sleep timer "al terminar la canción": nothing follows this song
+      this._nextPlan = { idx: null, id: null };
+      this._renderUpNext();
+      this.audio.prepareCrossfadeNext(null).catch(() => {});
       return;
     }
 
@@ -3215,7 +3450,7 @@ class ChainsawApp {
         ${bands.map((b, i) => `
           <div class="eq-band-col">
             <span class="eq-gain-val" id="eqGainVal_${i}">0dB</span>
-            <input type="range" class="eq-slider-vertical" id="eqSlider_${i}" min="-12" max="12" step="1" value="0" data-band="${i}">
+            <input type="range" class="eq-slider-vertical" id="eqSlider_${i}" min="-12" max="12" step="1" value="0" data-band="${i}" aria-label="Banda de ${b.freq}">
             <span class="eq-freq-label">${b.label}</span>
           </div>
         `).join('')}
@@ -3229,40 +3464,132 @@ class ChainsawApp {
           if (valLabel) valLabel.textContent = `${val > 0 ? '+' : ''}${val}dB`;
           this.audio.setBandGain(i, val);
           this.userData.settings.equalizerGains[i] = val;
+          this.userData.settings.equalizerPreset = null; // hand-tuned
+          this._markEqPreset(null);
           this._saveUserData();
         });
       });
     }
 
-    presetsBar?.querySelectorAll('.eq-preset-pill').forEach(pill => {
-      pill.addEventListener('click', () => {
-        const presetName = pill.getAttribute('data-preset');
-        presetsBar.querySelectorAll('.eq-preset-pill').forEach(p => p.classList.remove('active'));
-        pill.classList.add('active');
-        this.applyPresetUI(presetName);
-      });
+    // Built-in presets, the user's own presets (right click deletes one) and "Guardar"
+    presetsBar?.addEventListener('click', (e) => {
+      const pill = e.target.closest('.eq-preset-pill');
+      if (!pill || pill.tagName !== 'BUTTON') return;
+      if (pill.id === 'btnSaveEqPreset') {
+        this._askEqPresetName(pill);
+      } else if (pill.dataset.custom !== undefined) {
+        const preset = this._customEqPresets()[Number(pill.dataset.custom)];
+        if (preset) this._applyEqGains(preset.gains, preset.name);
+      } else if (pill.dataset.preset) {
+        this.applyPresetUI(pill.dataset.preset);
+      }
     });
+    presetsBar?.addEventListener('contextmenu', (e) => {
+      const pill = e.target.closest('.eq-preset-pill[data-custom]');
+      if (!pill) return;
+      e.preventDefault();
+      const presets = this._customEqPresets();
+      const preset = presets[Number(pill.dataset.custom)];
+      if (!preset || !confirm(`¿Borrar el ajuste "${preset.name}"?`)) return;
+      presets.splice(Number(pill.dataset.custom), 1);
+      this._saveUserData();
+      this._renderCustomEqPresets();
+    });
+    this._renderCustomEqPresets();
 
-    btnReset?.addEventListener('click', () => {
-      this.applyPresetUI('Plano');
-      presetsBar.querySelectorAll('.eq-preset-pill').forEach(p => {
-        p.classList.toggle('active', p.getAttribute('data-preset') === 'Plano');
-      });
+    btnReset?.addEventListener('click', () => this.applyPresetUI('Plano'));
+  }
+
+  _customEqPresets() {
+    const settings = this.userData.settings;
+    if (!Array.isArray(settings.customEqPresets)) settings.customEqPresets = [];
+    return settings.customEqPresets;
+  }
+
+  // The user's presets go after the built-in ones, followed by the "Guardar" pill
+  _renderCustomEqPresets() {
+    const bar = document.getElementById('eqPresetsBar');
+    if (!bar) return;
+    bar.querySelectorAll('.eq-custom').forEach(el => el.remove());
+    this._customEqPresets().forEach((preset, i) => {
+      const pill = document.createElement('button');
+      pill.className = 'eq-preset-pill eq-custom';
+      pill.dataset.custom = String(i);
+      pill.title = 'Tu ajuste (clic derecho para borrarlo)';
+      pill.textContent = `★ ${preset.name}`;
+      bar.appendChild(pill);
+    });
+    const save = document.createElement('button');
+    save.className = 'eq-preset-pill eq-custom';
+    save.id = 'btnSaveEqPreset';
+    save.title = 'Guardar el ajuste actual con un nombre';
+    save.textContent = '+ Guardar';
+    bar.appendChild(save);
+    this._markEqPreset(this.userData.settings.equalizerPreset);
+  }
+
+  // A small name field in place of the "Guardar" pill (Electron has no prompt())
+  _askEqPresetName(pill) {
+    const input = document.createElement('input');
+    input.type = 'text';
+    input.className = 'eq-preset-pill eq-custom eq-preset-input';
+    input.placeholder = 'Nombre del ajuste';
+    input.maxLength = 30;
+    input.setAttribute('aria-label', 'Nombre del ajuste del ecualizador');
+    pill.replaceWith(input);
+    input.focus();
+    let done = false;
+    const finish = (save) => {
+      if (done) return;
+      done = true;
+      const name = input.value.trim();
+      if (save && name) {
+        const presets = this._customEqPresets();
+        const gains = this.audio.currentGains.slice(0, 10).map(g => Number(g) || 0);
+        const existing = presets.findIndex(p => p.name === name);
+        if (existing >= 0) presets[existing].gains = gains;
+        else presets.push({ name, gains });
+        this.userData.settings.equalizerPreset = name;
+        this._saveUserData();
+        this._showToast(`Ajuste "${name}" guardado`);
+      }
+      this._renderCustomEqPresets();
+    };
+    input.addEventListener('keydown', (e) => {
+      e.stopPropagation(); // typing must not trigger the player shortcuts
+      if (e.key === 'Enter') finish(true);
+      else if (e.key === 'Escape') finish(false);
+    });
+    input.addEventListener('blur', () => finish(true));
+  }
+
+  _markEqPreset(name) {
+    document.querySelectorAll('#eqPresetsBar .eq-preset-pill').forEach(p => {
+      const label = p.dataset.custom !== undefined ? this._customEqPresets()[Number(p.dataset.custom)]?.name : p.dataset.preset;
+      p.classList.toggle('active', !!name && label === name);
     });
   }
 
   applyPresetUI(presetName) {
-    const gains = this.audio.applyPreset(presetName);
-    if (!gains) return;
-    gains.forEach((g, i) => {
+    const gains = this.audio.presets && this.audio.presets[presetName];
+    if (gains) this._applyEqGains(gains, presetName);
+  }
+
+  // Sets the 10 bands (engine, sliders, saved settings) and marks the preset
+  _applyEqGains(gains, presetName, { save = true } = {}) {
+    if (!Array.isArray(gains)) return;
+    gains.slice(0, 10).forEach((value, i) => {
+      const g = Math.max(-12, Math.min(12, Number(value) || 0));
+      this.audio.setBandGain(i, g);
       const slider = document.getElementById(`eqSlider_${i}`);
       const valLabel = document.getElementById(`eqGainVal_${i}`);
       if (slider) slider.value = g;
       if (valLabel) valLabel.textContent = `${g > 0 ? '+' : ''}${g}dB`;
       this.userData.settings.equalizerGains[i] = g;
     });
-    this.userData.settings.equalizerPreset = presetName;
-    this._saveUserData();
+    this.userData.settings.equalizerPreset = presetName || null;
+    this._markEqPreset(presetName);
+    if (save) this._saveUserData();
   }
 
   // ════════════════════════════════════════════════════════════════
@@ -3374,7 +3701,16 @@ class ChainsawApp {
         document.querySelectorAll('.sleep-pill').forEach(p => p.classList.remove('active'));
         pill.classList.add('active');
         const minutes = parseInt(pill.getAttribute('data-minutes'), 10) || 0;
-        if (minutes === 0) {
+        const atTrackEnd = minutes < 0;
+        if (atTrackEnd !== this._sleepAtTrackEnd) {
+          this._sleepAtTrackEnd = atTrackEnd;
+          this._planNext(); // no next song is prepared while it is on
+        }
+        if (atTrackEnd) {
+          this.audio.cancelSleepTimer();
+          this._hideSleepCountdown();
+          this._showToast('La música se detendrá al terminar esta canción');
+        } else if (minutes === 0) {
           this.audio.cancelSleepTimer();
           this._hideSleepCountdown();
         } else {
@@ -3933,6 +4269,88 @@ class ChainsawApp {
     });
   }
 
+  // Desktop: audio files dropped on the window play right away; folders join the local library
+  _setupFileDrop() {
+    if (!window.chainsawAPI?.addDroppedFiles) return; // Android
+    const hasFiles = (e) => Array.from(e.dataTransfer?.types || []).includes('Files');
+    let depth = 0;
+    const setHint = (on) => document.body.classList.toggle('file-drop-active', on);
+    document.addEventListener('dragenter', (e) => {
+      if (!hasFiles(e)) return;
+      depth++;
+      setHint(true);
+    });
+    document.addEventListener('dragleave', (e) => {
+      if (!hasFiles(e)) return;
+      depth = Math.max(0, depth - 1);
+      if (depth === 0) setHint(false);
+    });
+    document.addEventListener('dragover', (e) => {
+      if (!hasFiles(e)) return;
+      e.preventDefault();
+      e.dataTransfer.dropEffect = 'copy';
+    });
+    document.addEventListener('drop', async (e) => {
+      if (!hasFiles(e)) return;
+      e.preventDefault();
+      depth = 0;
+      setHint(false);
+      try {
+        const { songs = [], folders = [] } = await window.chainsawAPI.addDroppedFiles(e.dataTransfer.files);
+        for (const folder of folders) {
+          if (!this.userData.scannedFolders.includes(folder)) this.userData.scannedFolders.push(folder);
+          const scanned = await window.chainsawAPI.scanFolder(folder);
+          const existing = new Set(this.localLibrary.map(s => s.path));
+          this.localLibrary.push(...(scanned || []).filter(s => !existing.has(s.path)));
+          this._restoreLocalCovers(scanned);
+        }
+        if (folders.length) {
+          this._saveUserData();
+          this._updateBadges();
+          this.navigateTo('local');
+          this._showToast(folders.length === 1 ? 'Carpeta añadida a tu música local' : `${folders.length} carpetas añadidas`);
+        }
+        if (songs.length) {
+          this.playFromList(songs, 0);
+          if (!folders.length) this._showToast(songs.length === 1 ? `Reproduciendo "${songs[0].title}"` : `${songs.length} canciones añadidas a la cola`);
+        }
+        if (!songs.length && !folders.length) this._showToast('No hay archivos de audio compatibles');
+      } catch (err) {
+        console.error('Drop failed:', err);
+        this._showToast('No se pudieron añadir esos archivos');
+      }
+    });
+  }
+
+  _setupShortcutsHelp() {
+    const modal = document.getElementById('shortcutsModal');
+    document.getElementById('btnShowShortcuts')?.addEventListener('click', () => modal?.classList.add('active'));
+    document.getElementById('btnCloseShortcuts')?.addEventListener('click', () => modal?.classList.remove('active'));
+    modal?.addEventListener('click', (e) => { if (e.target === modal) modal.classList.remove('active'); });
+  }
+
+  // Desktop: closing the window can leave the app in the tray (the music goes on)
+  _setupCloseBehavior() {
+    const group = document.getElementById('settingsWindowGroup');
+    if (!window.chainsawAPI?.setCloseToTray) {
+      if (group) group.style.display = 'none'; // Android
+      return;
+    }
+    const options = document.getElementById('closeBehaviorOptions');
+    const apply = (toTray) => {
+      options?.querySelectorAll('[data-close]').forEach(b => b.classList.toggle('active', (b.dataset.close === 'tray') === toTray));
+      window.chainsawAPI.setCloseToTray(toTray);
+    };
+    options?.addEventListener('click', (e) => {
+      const btn = e.target.closest('[data-close]');
+      if (!btn) return;
+      this.userData.settings.closeToTray = btn.dataset.close === 'tray';
+      apply(this.userData.settings.closeToTray);
+      this._saveUserData();
+    });
+    apply(!!this.userData.settings.closeToTray);
+  }
+
   _setupShortcuts() {
     window.addEventListener('keydown', (e) => {
       if (['INPUT', 'TEXTAREA'].includes(document.activeElement?.tagName)) {
@@ -3979,6 +4397,9 @@ class ChainsawApp {
       } else if (e.code === 'KeyM') {
         e.preventDefault();
         this.toggleMute();
+      } else if (e.key === '?' || e.code === 'F1') {
+        e.preventDefault();
+        document.getElementById('shortcutsModal')?.classList.toggle('active');
       } else if (e.code === 'Escape') {
         this._closeSongMenu();
         this.toggleLyrics(false);
@@ -4012,6 +4433,13 @@ class ChainsawApp {
         if (autoplayToggle) autoplayToggle.checked = s.autoplay !== false;
 
         this.applyTheme(s.theme);
+
+        // Equalizer: the saved bands (they were saved but not applied on start)
+        if (!Array.isArray(s.equalizerGains) || s.equalizerGains.length !== 10) {
+          s.equalizerGains = [0, 0, 0, 0, 0, 0, 0, 0, 0, 0];
+        }
+        this._applyEqGains(s.equalizerGains.slice(), s.equalizerPreset, { save: false });
+        this._renderCustomEqPresets();
 
         // ── Restore Effects settings ───────────────────────────────
         // Crossfade
@@ -4080,6 +4508,8 @@ class ChainsawApp {
 
     // The last song listened to is shown (not played) so play resumes it. On a first
     // start there is none: nothing is loaded until the user picks a song.
+    // The queue and position of the last session come back as they were
+    if (this._restorePlayback()) return;
     const initialTrack = this.userData.history && this.userData.history.length > 0
       ? this.userData.history[0]
       : null;
@@ -4091,6 +4521,37 @@ class ChainsawApp {
       this.queueIndex = 0;
       this._updatePlayerMetadata(initialTrack);
     }
+  }
+
+  _restorePlayback() {
+    const pb = this.userData.playback;
+    if (!pb || !Array.isArray(pb.queue) || pb.queue.length === 0) return false;
+    const queue = pb.queue.filter(s => s && typeof s === 'object' && (s.id || s.videoId));
+    const index = Number.isInteger(pb.index) ? pb.index : 0;
+    if (queue.length !== pb.queue.length || index < 0 || index >= queue.length) return false;
+    const track = queue[index];
+    this.queue = queue;
+    this.queueIndex = index;
+    this.currentTrack = track;
+    this.audio.currentTrack = track;
+    this._updatePlayerMetadata(track);
+    this._renderQueueList?.();
+
+    // The first press of play continues at the saved second (see togglePlayback)
+    const position = Number(pb.position) || 0;
+    const duration = Number(pb.duration) || Number(track.duration) || 0;
+    if (position > 3 && duration > 0 && position < duration - 3) {
+      this._pendingSeekRatio = position / duration;
+      const fill = document.getElementById('progressFill');
+      const thumb = document.getElementById('progressThumb');
+      if (fill) fill.style.width = `${(position / duration) * 100}%`;
+      if (thumb) thumb.style.left = `${(position / duration) * 100}%`;
+      const cur = document.getElementById('timeCurrent');
+      const tot = document.getElementById('timeTotal');
+      if (cur) cur.textContent = this.formatSeconds(position);
+      if (tot) tot.textContent = this.formatSeconds(duration);
+    }
+    return true;
   }
 
   async _rescanLocalFolders() {
@@ -4136,12 +4597,33 @@ class ChainsawApp {
     const data = this.userData;
     return {
       ...data,
+      playback: this._playbackSnapshot(strip) || data.playback,
       favorites: list(data.favorites),
       history: list(data.history),
       downloads: list(data.downloads),
       playlists: Array.isArray(data.playlists)
         ? data.playlists.map(p => (p && Array.isArray(p.songs) ? { ...p, songs: p.songs.map(strip) } : p))
         : data.playlists
+    };
+  }
+
+  // The queue, the song and the second it is at, so the next start continues from there.
+  // At most 300 songs around the current one are kept.
+  _playbackSnapshot(strip) {
+    const track = this.audio.currentTrack;
+    if (!track || !Array.isArray(this.queue) || this.queue.length === 0) return null;
+    const index = this.queue.indexOf(track) >= 0 ? this.queue.indexOf(track) : this.queueIndex;
+    if (index < 0 || index >= this.queue.length) return null;
+    const from = Math.max(0, index - 100);
+    const media = this.audio.audio;
+    const position = Number(media && media.currentTime) || 0;
+    const duration = Number(media && media.duration) || Number(track.duration) || 0;
+    return {
+      queue: this.queue.slice(from, index + 200).map(strip),
+      index: index - from,
+      position: Math.round(position),
+      duration: Math.round(duration),
+      savedAt: Date.now()
     };
   }
 

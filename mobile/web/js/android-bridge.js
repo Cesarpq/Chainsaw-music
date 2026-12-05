@@ -25,7 +25,7 @@
   const isVideoId = (id) => typeof id === 'string' && /^[A-Za-z0-9_-]{11}$/.test(id);
   const isOpaqueId = (id) => typeof id === 'string' && id.length > 0 && id.length <= 512 &&
     !/[\s\u0000-\u001f\u007f]/.test(id) && !id.startsWith('-');
-  const SEARCH_FILTERS = new Set(['songs', 'albums', 'artists']);
+  const SEARCH_FILTERS = new Set(['songs', 'albums', 'artists', 'playlists']);
   const cleanQuery = (q) => (typeof q === 'string' ? q.trim().slice(0, 300) : '');
 
   // ── Media URLs (the desktop chainsaw-media:// protocol) ──────────
@@ -519,6 +519,12 @@
 
     selectFolderDialog: () => native('pickFolder').then((r) => (r && r.uri) || null),
     scanFolder,
+    // Text shared with the app from another one ("Compartir"), now or before it started
+    onSharedText: (callback) => {
+      const stop = listen('sharedText', (d) => d.text && callback(d.text));
+      native('takeSharedText').then((r) => { if (r && r.text) callback(r.text); }).catch(() => {});
+      return stop;
+    },
     forgetFolder: (folder) => (typeof folder === 'string' && folder.startsWith('content://')
       ? native('forgetFolder', { uri: folder }).then(() => true, () => false)
       : Promise.resolve(false)),

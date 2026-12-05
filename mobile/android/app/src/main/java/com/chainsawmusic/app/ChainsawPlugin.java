@@ -257,6 +257,7 @@ public class ChainsawPlugin extends Plugin {
         PlaybackService.events = playerEvents;
         withService(null, service -> {
             JSObject ret = new JSObject();
+            service.leaveCarQueue(); // the page drives playback again
             ret.put("loadId", service.load(item, startMs, autoplay));
             call.resolve(ret);
         });
@@ -273,12 +274,13 @@ public class ChainsawPlugin extends Plugin {
             return;
         }
         String id = call.getString("id");
-        withService(call, service -> service.prepareNext(item, id));
+        // While a queue chosen in Android Auto plays, the service picks the next song itself
+        withService(call, service -> { if (!service.inCarQueue()) service.prepareNext(item, id); });
     }
 
     @PluginMethod
     public void playerClearNext(PluginCall call) {
-        withService(call, PlaybackService::clearNext);
+        withService(call, service -> { if (!service.inCarQueue()) service.clearNext(); });
     }
 
     /** { id } → { loadId } (-1 when that song is not the prepared one). */
@@ -403,6 +405,31 @@ public class ChainsawPlugin extends Plugin {
     }
 
     // ── Back button (called by MainActivity) ───────────────────────
+    // ── Links shared from other apps (MainActivity) ────────────────
+    private static volatile String pendingSharedText;
+
+    /** Text shared with the app: sent to the page now, or kept until it asks for it. */
+    public static void deliverSharedText(String text) {
+        if (text == null || text.trim().isEmpty()) return;
+        ChainsawPlugin plugin = instance;
+        if (plugin != null && plugin.hasListeners("sharedText")) {
+            JSObject data = new JSObject();
+            data.put("text", text);
+            plugin.notifyListeners("sharedText", data);
+        } else {
+            pendingSharedText = text;
+        }
+    }
+
+    /** The text shared before the page was listening, if any: { text } */
+    @PluginMethod
+    public void takeSharedText(PluginCall call) {
+        JSObject ret = new JSObject();
+        ret.put("text", pendingSharedText);
+        pendingSharedText = null;
+        call.resolve(ret);
+    }
+
     public void sendBackButton() {
         if (hasListeners("backButton")) {
             notifyListeners("backButton", new JSObject());

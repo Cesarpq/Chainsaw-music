@@ -1284,3 +1284,75 @@ body.mini-mode .player-right {
   gap: 8px;
   margin: 0 0 18px;
 }
+
+/* ── Keyboard shortcuts help (press "?") ───────────────────────── */
+.shortcuts-card { max-width: 460px; }
+.shortcuts-list {
+  display: grid;
+  grid-template-columns: auto 1fr;
+  gap: 10px 18px;
+  margin: 8px 0 4px;
+  align-items: center;
+}
+.shortcuts-list dt { white-space: nowrap; color: var(--text-dim); }
+.shortcuts-list dd { margin: 0; color: var(--text-main); font-size: 13.5px; }
+kbd {
+  display: inline-block;
+  min-width: 22px;
+  padding: 2px 7px;
+  border-radius: 6px;
+  border: 1px solid var(--border-subtle);
+  border-bottom-width: 2px;
+  background: rgba(255, 255, 255, 0.06);
+  color: var(--text-main);
+  font: 600 12px/1.4 inherit;
+  text-align: center;
+}
+
+/* Files dragged over the window */
+body.file-drop-active::after {
+  content: 'Suelta para reproducir o añadir a tu música local';
+  position: fixed;
+  inset: 12px;
+  z-index: 9999;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  border: 2px dashed var(--accent, #E8432B);
+  border-radius: 18px;
+  background: rgba(10, 10, 13, 0.72);
+  color: #fff;
+  font-size: 18px;
+  font-weight: 600;
+  pointer-events: none;
+}
+
+/* Home: placeholder shelves while YouTube Music answers */
+.home-skeleton { padding: 4px 0 12px; }
+.home-skeleton .skeleton-title {
+  width: 220px; height: 22px; margin: 18px 0 14px;
+  border-radius: 8px;
+}
+.home-skeleton .skeleton-row { display: flex; gap: 18px; overflow: hidden; }
+.home-skeleton .skeleton-row > div {
+  flex: 0 0 168px; height: 210px;
+  border-radius: 14px;
+}
+.home-skeleton .skeleton-title,
+.home-skeleton .skeleton-row > div {
+  background: linear-gradient(90deg, rgba(255,255,255,0.05) 25%, rgba(255,255,255,0.11) 50%, rgba(255,255,255,0.05) 75%);
+  background-size: 200% 100%;
+  animation: skeleton-shine 1.4s ease-in-out infinite;
+}
+@keyframes skeleton-shine {
+  from { background-position: 200% 0; }
+  to { background-position: -200% 0; }
+}
+@media (prefers-reduced-motion: reduce) {
+  .home-skeleton .skeleton-title, .home-skeleton .skeleton-row > div { animation: none; }
+}
+body.theme-light .home-skeleton .skeleton-title,
+body.theme-light .home-skeleton .skeleton-row > div {
+  background-image: linear-gradient(90deg, rgba(0,0,0,0.05) 25%, rgba(0,0,0,0.10) 50%, rgba(0,0,0,0.05) 75%);
+}
+body.theme-light.file-drop-active::after { background: rgba(255, 255, 255, 0.85); color: #111; }

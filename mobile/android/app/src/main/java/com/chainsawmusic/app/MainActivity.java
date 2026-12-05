@@ -1,5 +1,6 @@
 package com.chainsawmusic.app;
 
+import android.content.Intent;
 import android.os.Bundle;
 import android.webkit.WebSettings;
 import android.webkit.WebView;
@@ -33,6 +34,8 @@ public class MainActivity extends BridgeActivity {
 
         // Back closes panels and goes back inside the app; at the top level the app is
         // sent to the background (the music keeps playing) instead of being closed
+        handleShare(getIntent());
+
         getOnBackPressedDispatcher().addCallback(this, new OnBackPressedCallback(true) {
             @Override
             public void handleOnBackPressed() {
@@ -41,5 +44,21 @@ public class MainActivity extends BridgeActivity {
                 else moveTaskToBack(true);
             }
         });
+    }
+
+    @Override
+    protected void onNewIntent(Intent intent) {
+        super.onNewIntent(intent);
+        setIntent(intent);
+        handleShare(intent);
+    }
+
+    /** "Compartir" → Chainsaw Music: the shared text (usually a YouTube link) goes to the page. */
+    private void handleShare(Intent intent) {
+        if (intent == null || !Intent.ACTION_SEND.equals(intent.getAction())) return;
+        if (!"text/plain".equals(intent.getType())) return;
+        CharSequence text = intent.getCharSequenceExtra(Intent.EXTRA_TEXT);
+        if (text != null) ChainsawPlugin.deliverSharedText(text.toString());
+        intent.setAction(Intent.ACTION_MAIN); // not handled again on rotation
     }
 }

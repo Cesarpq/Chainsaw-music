@@ -45,7 +45,7 @@
             <circle cx="11" cy="11" r="8"></circle>
             <line x1="21" y1="21" x2="16.65" y2="16.65"></line>
           </svg>
-          <input type="text" id="globalSearchInput" class="search-input" placeholder="Buscar canciones, artistas, álbumes..." autocomplete="off">
+          <input aria-label="Buscar canciones, artistas, álbumes" type="text" id="globalSearchInput" class="search-input" placeholder="Buscar canciones, artistas, álbumes..." autocomplete="off">
           <span class="search-shortcut">Ctrl+K</span>
           <div id="searchSuggest" class="search-suggest" role="listbox"></div>
         </div>
@@ -154,6 +154,17 @@
             </div>
           </div>
 
+          <!-- Automatic playlists from the listening statistics -->
+          <div id="homeSmartSection" style="display: none;">
+            <div class="section-header">
+              <div>
+                <h2 class="section-title">Hechas para ti</h2>
+                <span class="section-sub">Listas automáticas según lo que escuchas</span>
+              </div>
+            </div>
+            <div class="shelf-row" id="homeSmartRow"></div>
+          </div>
+
           <!-- Recently played (from the local history) -->
           <div id="homeRecentSection" style="display: none;">
             <div class="section-header">
@@ -167,7 +178,12 @@
 
           <!-- YouTube Music home shelves -->
           <div id="homeShelves">
-            <div class="home-loading"><div class="spinner"></div>Cargando recomendaciones...</div>
+            <div class="home-skeleton" aria-label="Cargando recomendaciones">
+              <div class="skeleton-title"></div>
+              <div class="skeleton-row"><div></div><div></div><div></div><div></div><div></div><div></div></div>
+              <div class="skeleton-title"></div>
+              <div class="skeleton-row"><div></div><div></div><div></div><div></div><div></div><div></div></div>
+            </div>
           </div>
 
           <!-- Moods & genres -->
@@ -230,6 +246,7 @@
               <button class="eq-preset-pill active" id="btnFilterSongs" data-filter="songs">🎵 Canciones (Estudio)</button>
               <button class="eq-preset-pill" id="btnFilterAlbums" data-filter="albums">💿 Álbumes Completos</button>
               <button class="eq-preset-pill" id="btnFilterArtists" data-filter="artists">🎤 Artistas</button>
+              <button class="eq-preset-pill" id="btnFilterPlaylists" data-filter="playlists">📃 Playlists</button>
             </div>
           </div>
 
@@ -410,6 +427,23 @@
             </div>
           </div>
 
+          <div class="settings-group" id="settingsWindowGroup">
+            <h3 class="settings-title">Al cerrar la ventana</h3>
+            <p class="settings-desc">Con "Seguir en la bandeja", la música continúa y la app queda junto al reloj de Windows; para salir, usa "Salir" en su icono.</p>
+            <div class="settings-row" id="closeBehaviorOptions">
+              <button class="eq-preset-pill" data-close="quit">Salir de la app</button>
+              <button class="eq-preset-pill" data-close="tray">Seguir en la bandeja</button>
+            </div>
+          </div>
+
+          <div class="settings-group">
+            <h3 class="settings-title">Atajos de teclado</h3>
+            <p class="settings-desc">Pulsa <kbd>?</kbd> en cualquier momento para verlos.</p>
+            <div class="settings-row">
+              <button class="btn-secondary" id="btnShowShortcuts"><span>Ver atajos</span></button>
+            </div>
+          </div>
+
           <div class="settings-group">
             <h3 class="settings-title">Motor de YouTube (yt-dlp)</h3>
             <p class="settings-desc">
@@ -474,7 +508,7 @@
           </div>
 
           <div class="list-toolbar" data-list="local">
-            <input type="search" class="list-filter" placeholder="Buscar en tu música local...">
+            <input aria-label="Buscar en tu música local" type="search" class="list-filter" placeholder="Buscar en tu música local...">
             <select class="list-sort" title="Ordenar">
               <option value="custom">Orden de la carpeta</option>
               <option value="title">Título (A-Z)</option>
@@ -521,7 +555,7 @@
           <div id="recentAlbumsGrid" class="cards-grid"></div>
 
           <div class="list-toolbar" data-list="recent">
-            <input type="search" class="list-filter" placeholder="Buscar en tu historial...">
+            <input aria-label="Buscar en tu historial" type="search" class="list-filter" placeholder="Buscar en tu historial...">
             <select class="list-sort" title="Ordenar">
               <option value="custom">Más recientes primero</option>
               <option value="title">Título (A-Z)</option>
@@ -559,7 +593,7 @@
           </div>
 
           <div class="list-toolbar" data-list="favorites">
-            <input type="search" class="list-filter" placeholder="Buscar en tus favoritos...">
+            <input aria-label="Buscar en tus favoritos" type="search" class="list-filter" placeholder="Buscar en tus favoritos...">
             <select class="list-sort" title="Ordenar">
               <option value="custom">Orden en que las añadiste</option>
               <option value="recent">Añadidas recientemente</option>
@@ -597,6 +631,9 @@
                 <svg width="18" height="18" viewBox="0 0 24 24" fill="#fff"><polygon points="5 3 19 12 5 21 5 3"></polygon></svg>
                 <span>Reproducir Todo</span>
               </button>
+              <button class="btn-secondary" id="btnDeleteDownloads" title="Eliminar varias descargas a la vez">
+                <span>Eliminar…</span>
+              </button>
               <button class="btn-secondary" id="btnOpenDownloadsFolder">
                 <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M22 19a2 2 0 0 1-2 2H4a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h5l2 3h9a2 2 0 0 1 2 2z"></path></svg>
                 <span>Abrir Carpeta</span>
@@ -615,7 +652,7 @@
           </div>
 
           <div class="list-toolbar" data-list="downloads">
-            <input type="search" class="list-filter" placeholder="Buscar en tus descargas...">
+            <input aria-label="Buscar en tus descargas" type="search" class="list-filter" placeholder="Buscar en tus descargas...">
             <select class="list-sort" title="Ordenar">
               <option value="custom">Orden de descarga</option>
               <option value="recent">Descargadas recientemente</option>
@@ -665,7 +702,7 @@
           </div>
 
           <div class="list-toolbar" data-list="playlist">
-            <input type="search" class="list-filter" placeholder="Buscar en esta playlist...">
+            <input aria-label="Buscar en esta playlist" type="search" class="list-filter" placeholder="Buscar en esta playlist...">
             <select class="list-sort" title="Ordenar">
               <option value="custom">Orden personalizado (arrastra para mover)</option>
               <option value="recent">Añadidas recientemente</option>
@@ -785,7 +822,7 @@
         <h3 class="queue-title">Cola de Reproducción</h3>
         <div class="queue-actions">
           <label class="queue-autoplay" title="Al terminar la cola, sigue con canciones parecidas">
-            <input type="checkbox" id="autoplayToggle" checked>
+            <input aria-label="Autoplay al terminar la cola" type="checkbox" id="autoplayToggle" checked>
             <span>Autoplay</span>
           </label>
           <button id="btnClearQueue" class="btn-queue-action">Limpiar</button>
@@ -860,14 +897,37 @@
     </div>
 
     <!-- Create Playlist Modal -->
+    <div id="shortcutsModal" class="modal-overlay">
+      <div class="modal-card shortcuts-card">
+        <div class="modal-header">
+          <h3 class="modal-title">Atajos de teclado</h3>
+          <button id="btnCloseShortcuts" class="btn-modal-close">✕</button>
+        </div>
+        <dl class="shortcuts-list">
+          <dt><kbd>Espacio</kbd></dt><dd>Reproducir / pausar</dd>
+          <dt><kbd>Ctrl</kbd> + <kbd>→</kbd></dt><dd>Siguiente canción</dd>
+          <dt><kbd>Ctrl</kbd> + <kbd>←</kbd></dt><dd>Canción anterior</dd>
+          <dt><kbd>Ctrl</kbd> + <kbd>↑</kbd> / <kbd>↓</kbd></dt><dd>Subir / bajar volumen</dd>
+          <dt><kbd>M</kbd></dt><dd>Silenciar</dd>
+          <dt><kbd>Ctrl</kbd> + <kbd>K</kbd></dt><dd>Buscar</dd>
+          <dt><kbd>L</kbd></dt><dd>Letras</dd>
+          <dt><kbd>F</kbd></dt><dd>Pantalla completa (con las letras abiertas)</dd>
+          <dt><kbd>E</kbd></dt><dd>Ecualizador</dd>
+          <dt><kbd>X</kbd></dt><dd>Efectos de audio</dd>
+          <dt><kbd>Esc</kbd></dt><dd>Cerrar paneles y menús</dd>
+          <dt><kbd>?</kbd></dt><dd>Esta ayuda</dd>
+        </dl>
+      </div>
+    </div>
+
     <div id="createPlaylistModal" class="modal-overlay">
       <div class="modal-card">
         <div class="modal-header">
           <h3 class="modal-title" id="createPlaylistModalTitle">Crear Nueva Playlist</h3>
           <button id="btnCloseCreatePlModal" class="btn-modal-close">✕</button>
         </div>
-        <input type="text" id="inputPlaylistName" class="modal-input" placeholder="Nombre de la playlist..." autofocus>
-        <input type="text" id="inputPlaylistDesc" class="modal-input" placeholder="Descripción opcional...">
+        <input aria-label="Nombre de la playlist" type="text" id="inputPlaylistName" class="modal-input" placeholder="Nombre de la playlist..." autofocus>
+        <input aria-label="Descripción opcional" type="text" id="inputPlaylistDesc" class="modal-input" placeholder="Descripción opcional...">
         <div class="modal-footer">
           <button class="btn-secondary" id="btnCancelCreatePl">Cancelar</button>
           <button class="btn-primary" id="btnConfirmCreatePl">Crear Playlist</button>
@@ -887,7 +947,7 @@
           o importa un archivo exportado de otra app (CSV de Exportify o TuneMyMusic, M3U, TXT o XML de Apple Music/iTunes).
           Cada canción se busca en YouTube Music.
         </p>
-        <input type="text" id="inputImportUrl" class="modal-input" placeholder="https://open.spotify.com/playlist/...">
+        <input aria-label="https://open.spotify.com/playlist/" type="text" id="inputImportUrl" class="modal-input" placeholder="https://open.spotify.com/playlist/...">
         <div id="importStatus" class="import-status"></div>
         <div class="modal-footer">
           <button class="btn-secondary" id="btnImportFile" style="margin-right: auto;">Desde un archivo…</button>
@@ -929,7 +989,7 @@
               Segundos
               <small>Transición suave entre canciones</small>
             </div>
-            <input type="range" id="crossfadeSlider" class="effects-slider" min="0" max="6" step="1" value="0">
+            <input aria-label="Duración del crossfade" type="range" id="crossfadeSlider" class="effects-slider" min="0" max="6" step="1" value="0">
             <span id="crossfadeValue" class="effects-slider-value">OFF</span>
           </div>
         </div>
@@ -945,7 +1005,7 @@
               <small>Equilibra el nivel entre canciones</small>
             </div>
             <label class="toggle-switch">
-              <input type="checkbox" id="normalizationToggle">
+              <input aria-label="Normalizar volumen" type="checkbox" id="normalizationToggle">
               <span class="toggle-track"></span>
             </label>
           </div>
@@ -966,7 +1026,7 @@
               Velocidad personalizada
               <small>Ajuste manual de velocidad</small>
             </div>
-            <input type="range" id="speedSlider" class="effects-slider" min="0.25" max="2.0" step="0.05" value="1.0">
+            <input aria-label="Velocidad de reproducción" type="range" id="speedSlider" class="effects-slider" min="0.25" max="2.0" step="0.05" value="1.0">
             <span id="speedValue" class="effects-slider-value">1.0×</span>
           </div>
           <div class="effects-row">
@@ -975,10 +1035,10 @@
               <small>Nivel de reverb independiente</small>
             </div>
             <label class="toggle-switch">
-              <input type="checkbox" id="reverbToggle">
+              <input aria-label="Reverb" type="checkbox" id="reverbToggle">
               <span class="toggle-track"></span>
             </label>
-            <input type="range" id="reverbWetSlider" class="effects-slider" min="0" max="1" step="0.05" value="0.35" style="margin-left: 10px;">
+            <input aria-label="Cantidad de reverb" type="range" id="reverbWetSlider" class="effects-slider" min="0" max="1" step="0.05" value="0.35" style="margin-left: 10px;">
             <span id="reverbWetValue" class="effects-slider-value">35%</span>
           </div>
         </div>
@@ -1000,6 +1060,7 @@
             <button class="sleep-pill" data-minutes="30">30 min</button>
             <button class="sleep-pill" data-minutes="45">45 min</button>
             <button class="sleep-pill" data-minutes="60">60 min</button>
+            <button class="sleep-pill" data-minutes="-1">Al terminar la canción</button>
           </div>
         </div>
 

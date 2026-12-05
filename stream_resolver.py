@@ -148,7 +148,9 @@ def resolve_url(video_id):
         if direct_url:
             return {
                 'url': direct_url,
-                'title': info.get('title'),
+                'title': info.get('track') or info.get('title'),
+                'artist': clean_artist_name(info.get('artist') or info.get('uploader') or info.get('channel') or '', info.get('title')),
+                'album': info.get('album') or '',
                 'duration': info.get('duration'),
                 'thumbnail': info.get('thumbnail')
             }
@@ -190,6 +192,26 @@ def search_music(query, filter_type='songs'):
                     'isAlbum': True
                 })
             return {'albums': albums}
+        elif filter_type == 'playlists':
+            results = get_ytm().search(query, filter='playlists', limit=24)
+            playlists = []
+            for p in results:
+                pid = p.get('browseId') or p.get('playlistId')
+                if not pid:
+                    continue
+                if pid.startswith('VL'):
+                    pid = pid[2:]
+                count = p.get('itemCount')
+                author = p.get('author') or ''
+                if isinstance(author, list):
+                    author = ', '.join(a.get('name', '') for a in author if isinstance(a, dict))
+                playlists.append({
+                    'playlistId': pid,
+                    'title': p.get('title'),
+                    'author': ' • '.join(x for x in [str(author), f"{count} canciones" if count else ''] if x),
+                    'thumbnail': best_thumb(p.get('thumbnails'))
+                })
+            return {'playlists': playlists}
         elif filter_type == 'artists':
             results = get_ytm().search(query, filter='artists', limit=20)
             return {'artists': [{

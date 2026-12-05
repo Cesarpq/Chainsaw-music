@@ -191,6 +191,30 @@ def splash_png(w, h):
     return img.convert('RGB')
 
 
+def taskbar_buttons(px=32):
+    """Previous / play / pause / next glyphs for the taskbar thumbnail toolbar."""
+    from PIL import ImageDraw
+    k = px / 32.0
+    def glyph(draw_fn):
+        big = Image.new('RGBA', (px * 4, px * 4), (0, 0, 0, 0))
+        d = ImageDraw.Draw(big)
+        draw_fn(d, k * 4)
+        return big.resize((px, px), Image.LANCZOS)
+    white = (255, 255, 255, 255)
+    def play(d, s):
+        d.polygon([(10 * s, 7 * s), (25 * s, 16 * s), (10 * s, 25 * s)], fill=white)
+    def pause(d, s):
+        d.rectangle([9 * s, 7 * s, 13.5 * s, 25 * s], fill=white)
+        d.rectangle([18.5 * s, 7 * s, 23 * s, 25 * s], fill=white)
+    def prev(d, s):
+        d.rectangle([7 * s, 8 * s, 10 * s, 24 * s], fill=white)
+        d.polygon([(25 * s, 8 * s), (11 * s, 16 * s), (25 * s, 24 * s)], fill=white)
+    def nxt(d, s):
+        d.rectangle([22 * s, 8 * s, 25 * s, 24 * s], fill=white)
+        d.polygon([(7 * s, 8 * s), (21 * s, 16 * s), (7 * s, 24 * s)], fill=white)
+    return {'prev': glyph(prev), 'play': glyph(play), 'pause': glyph(pause), 'next': glyph(nxt)}
+
+
 def write(path, text):
     os.makedirs(os.path.dirname(path), exist_ok=True)
     with open(path, 'w', encoding='utf-8', newline='\n') as f:
@@ -239,6 +263,10 @@ def main():
         if folder.startswith('drawable') and os.path.isfile(path):
             w, h = Image.open(path).size
             splash_png(w, h).save(path)
+
+    # Windows taskbar thumbnail buttons (main.js setThumbarButtons): white glyphs
+    for name, img in taskbar_buttons().items():
+        img.save(os.path.join(ROOT, 'src', 'assets', f'thumb-{name}.png'))
 
     print('Icons written.')
 
