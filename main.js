@@ -563,7 +563,7 @@ function startResolverDaemon() {
       if (streamResolverProcess === proc) streamResolverProcess = null;
       failPendingRequests('El servicio de música no está disponible');
       if (err.code === 'ENOENT') {
-        notifyResolverError('No se encontró Python: la música online no funcionará hasta instalarlo');
+        notifyResolverError('No se encontró Python: la música online no funcionará hasta instalarlo', 'no-python');
       }
     });
     proc.stdin?.on('error', (err) => {
@@ -613,9 +613,14 @@ function startResolverDaemon() {
       if (streamResolverProcess === proc) streamResolverProcess = null;
       failPendingRequests('El servicio de música se detuvo');
       if (!isReady && signal === null) {
-        notifyResolverError(stderrTail.includes('ModuleNotFoundError')
-          ? 'Faltan yt-dlp o ytmusicapi en Python: la música online no funcionará'
-          : 'No se pudo iniciar Python: la música online no funcionará');
+        if (stderrTail.includes('ModuleNotFoundError')) {
+          notifyResolverError('Faltan yt-dlp o ytmusicapi en Python: la música online no funcionará', 'missing-modules');
+        } else if (code === 9009 || /Microsoft Store|was not found/i.test(stderrTail)) {
+          // Windows' "python" placeholder that only points to the Microsoft Store
+          notifyResolverError('No se encontró Python: la música online no funcionará hasta instalarlo', 'no-python');
+        } else {
+          notifyResolverError('No se pudo iniciar Python: la música online no funcionará');
+        }
       }
     });
   } catch (err) {
@@ -623,10 +628,58 @@ function startResolverDaemon() {
   }
 }
 
-function notifyResolverError(message) {
+function notifyResolverError(message, code = null) {
   resolverError = message;
   if (mainWindow && !mainWindow.isDestroyed()) {
     mainWindow.webContents.send('resolver-error', message);
+  }
+  if (code) offerPythonHelp(code);
+}
+
+// ── Guided fix when Python or its libraries are missing ─────────
+// Shown once per run: the installed app does not include Python.
+const PYTHON_PACKAGES = ['yt-dlp', 'ytmusicapi', 'mutagen'];
+let pythonHelpShown = false;
+
+async function offerPythonHelp(code) {
+  if (pythonHelpShown) return;
+  pythonHelpShown = true;
+  const parent = mainWindow && !mainWindow.isDestroyed() ? mainWindow : undefined;
+  if (code === 'no-python') {
+    const { response } = await dialog.showMessageBox(parent, {
+      type: 'warning',
+      title: 'Falta Python',
+      message: 'Chainsaw Music necesita Python 3 para la música online',
+      detail: 'Instala Python desde python.org (marca "Add python.exe to PATH" durante la instalación) y vuelve a abrir la app. '
+        + 'La música local y las descargas funcionan sin Python.',
+      buttons: ['Abrir python.org', 'Ahora no'],
+      defaultId: 0,
+      cancelId: 1
+    });
+    if (response === 0) shell.openExternal('https://www.python.org/downloads/windows/');
+    return;
+  }
+  if (code === 'missing-modules') {
+    const { response } = await dialog.showMessageBox(parent, {
+      type: 'question',
+      title: 'Faltan componentes de Python',
+      message: 'Faltan los componentes de música online',
+      detail: `Se instalarán con pip: ${PYTHON_PACKAGES.join(', ')}. Necesita internet y tarda un minuto.`,
+      buttons: ['Instalar ahora', 'Ahora no'],
+      defaultId: 0,
+      cancelId: 1
+    });
+    if (response !== 0) return;
+    const r = await runPython(['-m', 'pip', 'install', '--user', '--upgrade', '--disable-pip-version-check', ...PYTHON_PACKAGES], 600000);
+    if (r.err) {
+      const detail = r.stderr.trim().split(/\r?\n/).filter(Boolean).pop() || r.err.message;
+      dialog.showMessageBox(parent, { type: 'error', title: 'No se pudo instalar', message: 'pip no pudo instalar los componentes', detail });
+      return;
+    }
+    resolverError = null;
+    pythonHelpShown = false;
+    if (!streamResolverProcess) startResolverDaemon();
+    dialog.showMessageBox(parent, { type: 'info', title: 'Listo', message: 'Componentes instalados: la música online ya funciona' });
   }
 }
 

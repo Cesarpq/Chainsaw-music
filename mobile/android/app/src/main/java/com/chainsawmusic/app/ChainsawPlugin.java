@@ -150,6 +150,18 @@ public class ChainsawPlugin extends Plugin {
         }
 
         @Override
+        public void onCarTrack(String songJson, int loadId) {
+            try {
+                JSObject data = new JSObject();
+                data.put("song", new JSObject(songJson));
+                data.put("loadId", loadId);
+                notifyListeners("playerCarTrack", data);
+            } catch (Exception e) {
+                Log.w(TAG, "Bad car song", e);
+            }
+        }
+
+        @Override
         public void onAdvanced(String nextId, int loadId) {
             JSObject data = new JSObject();
             data.put("id", nextId);
@@ -355,6 +367,13 @@ public class ChainsawPlugin extends Plugin {
         for (int i = 0; i < values.length; i++) values[i] = (float) gains.optDouble(i, 0);
         AudioEffects.setEqGains(values);
         call.resolve();
+    }
+
+    /** Next / previous of the queue chosen in Android Auto, from the app's own buttons. */
+    @PluginMethod
+    public void playerCarSkip(PluginCall call) {
+        boolean forward = !"prev".equals(call.getString("direction", "next"));
+        withService(call, service -> { if (forward) service.carNext(); else service.carPrevious(); });
     }
 
     @PluginMethod

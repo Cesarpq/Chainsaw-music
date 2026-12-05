@@ -1,0 +1,73 @@
+# Checks every push and pull request: tests and syntax of the desktop app, the Python
+# music service, and a debug build of the Android app (kept as a downloadable artifact).
+name: CI
+
+on:
+  push:
+  pull_request:
+
+jobs:
+  desktop:
+    runs-on: ubuntu-latest
+    env:
+      # The Electron binary is not needed to test: only the code
+      ELECTRON_SKIP_BINARY_DOWNLOAD: "1"
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 24
+          cache: npm
+
+      - run: npm ci
+
+      - name: Tests
+        run: npm test
+
+      - name: JavaScript syntax
+        run: |
+          for f in main.js preload.js lib/*.js src/js/*.js mobile/web/js/*.js mobile/scripts/*.js; do
+            node --check "$f"
+          done
+
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.15"
+
+      - name: Python syntax
+        run: python -m py_compile stream_resolver.py mobile/android/app/src/main/python/chainsaw_android.py tools/make_icons.py
+
+  android:
+    needs: desktop
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 24
+          cache: npm
+          cache-dependency-path: mobile/package-lock.json
+
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: 21
+
+      # Chaquopy builds with the same Python version the app embeds (app/build.gradle)
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.15"
+
+      - name: Build the debug APK
+        working-directory: mobile
+        run: |
+          npm ci
+          npm run apk
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: app-debug
+          path: mobile/android/app/build/outputs/apk/debug/app-debug.apk
+          retention-days: 14

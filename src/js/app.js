@@ -2710,6 +2710,22 @@ class ChainsawApp {
     };
 
     // When dual-deck crossfade transitions to the next track
+    // Android: a song of a queue chosen in Android Auto. The page shows it and counts it
+    // (history, statistics); the service keeps choosing what follows.
+    this.audio.onExternalTrack = (track) => {
+      this._rememberCurrent();
+      this.queue = [track];
+      this.queueIndex = 0;
+      this._nextPlan = null;
+      this._startListenSession(track);
+      this._updatePlayerMetadata(track);
+      this._renderQueueList();
+      this._highlightCurrentPlayingRows();
+      this._renderUpNext?.();
+      this.lyrics?.fetchLyrics(track);
+      this._recordHistory(track);
+    };
+
     this.audio.onCrossfadeTransition = (nextTrack) => {
       this._rememberCurrent();
       this._startListenSession(nextTrack);
@@ -2877,12 +2893,20 @@ class ChainsawApp {
 
   // Manual "next" always wraps around, even with repeat off
   playNext() {
+    if (this.audio.isExternal?.()) { // the car's queue: the service picks the next song
+      this.audio.externalSkip('next');
+      return;
+    }
     const planned = this._plannedIndex();
     const idx = planned !== undefined && planned !== null ? planned : this._nextIndex(true);
     if (idx !== null) this._playIndex(idx);
   }
 
   playPrevious() {
+    if (this.audio.isExternal?.()) {
+      this.audio.externalSkip('prev');
+      return;
+    }
     const len = this.queue.length;
     if (len === 0) return;
     if (this.audio.audio.currentTime > 3) {
@@ -4616,8 +4640,16 @@ class ChainsawApp {
     if (index < 0 || index >= this.queue.length) return null;
     const from = Math.max(0, index - 100);
     const media = this.audio.audio;
-    const position = Number(media && media.currentTime) || 0;
-    const duration = Number(media && media.duration) || Number(track.duration) || 0;
+    let position = Number(media && media.currentTime) || 0;
+    let duration = Number(media && media.duration) || Number(track.duration) || 0;
+    // Restored but not played yet: the song isn't loaded, so keep the saved second
+    const saved = this.userData.playback;
+    const loaded = !!this.audio.activeDeck.audio.getAttribute('src');
+    if (!loaded && saved && Array.isArray(saved.queue) && saved.queue[saved.index]
+        && (saved.queue[saved.index].id || saved.queue[saved.index].videoId) === (track.id || track.videoId)) {
+      position = Number(saved.position) || 0;
+      duration = Number(saved.duration) || duration;
+    }
     return {
       queue: this.queue.slice(from, index + 200).map(strip),
       index: index - from,

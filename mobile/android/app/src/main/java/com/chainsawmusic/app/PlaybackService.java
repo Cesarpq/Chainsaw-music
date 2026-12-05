@@ -16,6 +16,7 @@ import androidx.media3.common.AudioAttributes;
 import androidx.media3.common.C;
 import androidx.media3.common.ForwardingPlayer;
 import androidx.media3.common.MediaItem;
+import androidx.media3.common.PlaybackException;
 import androidx.media3.common.Player;
 import androidx.media3.common.audio.AudioProcessor;
 import androidx.media3.common.util.UnstableApi;
@@ -66,6 +67,8 @@ public class PlaybackService extends MediaLibraryService {
         void onState();
         void onAdvanced(String nextId, int loadId);
         void onCommand(String command);
+        /** A song of the car's queue started: the page shows it and counts it. */
+        void onCarTrack(String songJson, int loadId);
     }
 
     private static volatile PlaybackService instance;
@@ -188,6 +191,13 @@ public class PlaybackService extends MediaLibraryService {
                 public void onEvents(@NonNull Player player, @NonNull Player.Events ev) {
                     if (deck == active) notifyState();
                     if (deck == active && player.isPlaying()) startTicker();
+                }
+
+                // A song of the car's queue that fails (e.g. an expired stream) is skipped here:
+                // the page does not handle the car's songs
+                @Override
+                public void onPlayerError(@NonNull PlaybackException error) {
+                    if (deck == active && carSongs != null) main.post(() -> loadCarSong(carIndex + 1, 0, 0));
                 }
 
                 @Override
@@ -451,6 +461,7 @@ public class PlaybackService extends MediaLibraryService {
                 carIndex = index;
                 carLoading = false;
                 load(carItem(song, uri), startMs, true);
+                notifyCarTrack();
                 prepareCarNext();
             });
         });
@@ -777,11 +788,28 @@ public class PlaybackService extends MediaLibraryService {
             try {
                 carIndex = Integer.parseInt(id.substring(CAR_NEXT_PREFIX.length()));
                 prepareCarNext();
+                notifyCarTrack();
             } catch (NumberFormatException ignored) {}
         }
         Events e = events;
         if (e != null) e.onAdvanced(id, loadId);
         notifyState();
+    }
+
+    private void notifyCarTrack() {
+        Events e = events;
+        List<JSONObject> songs = carSongs;
+        if (e == null || songs == null || carIndex < 0 || carIndex >= songs.size()) return;
+        e.onCarTrack(songs.get(carIndex).toString(), loadId);
+    }
+
+    /** Next / previous pressed in the app while the car's queue plays. */
+    void carNext() {
+        nextFromSession();
+    }
+
+    void carPrevious() {
+        previousFromSession();
     }
 
     private void command(String c) {

@@ -90,6 +90,9 @@ class AudioEngine {
 
     cap.addListener('Chainsaw', 'playerState', (s) => this._onNativeState(s || {}));
     cap.addListener('Chainsaw', 'playerAdvanced', (e) => this._onNativeAdvanced(e || {}));
+    cap.addListener('Chainsaw', 'playerCarTrack', (e) => this._onCarTrack(e || {}));
+    this._external = false;    // a queue chosen in Android Auto plays (the service drives it)
+    this.onExternalTrack = null;
     cap.addListener('Chainsaw', 'sleepEnded', () => {
       clearInterval(this._sleepInterval);
       this.sleepTimerMinutes = 0;
@@ -110,6 +113,10 @@ class AudioEngine {
     media.currentTime = Number(s.position) || 0;
     media.duration = Number(s.duration) > 0 ? Number(s.duration) : NaN;
 
+    if (s.error && this._external) {
+      this._setLoading(false); // the service skips a failing song of the car's queue
+      return;
+    }
     if (s.error) {
       // Reported once per song. app.js reads isPlaying to decide whether to reload an
       // expired stream in place, so it is left as it was (as the <audio> error event does)
@@ -127,7 +134,9 @@ class AudioEngine {
     if (this.onTimeUpdate) this.onTimeUpdate(media.currentTime, media.duration || 0);
     if (this.onProgress) this.onProgress(Number(s.buffered) || 0, media.duration || 0);
 
-    if (s.state === 'ended' && this._endedFor !== this._loadId) {
+    if (s.state === 'ended' && this._external) {
+      this._setPlaying(false); // the car's queue ended: the page doesn't continue it
+    } else if (s.state === 'ended' && this._endedFor !== this._loadId) {
       this._endedFor = this._loadId;
       this._setPlaying(false);
       if (this.onEnded) this.onEnded();
@@ -137,13 +146,40 @@ class AudioEngine {
   // The native player started the prepared song by itself (song end or crossfade)
   _onNativeAdvanced(e) {
     const prepared = this._prepared;
+    // Only a song this page prepared: the car's queue reports its songs with playerCarTrack
+    if (!prepared || prepared.key !== e.id) return;
     this._loadId = e.loadId;
     this._endedFor = -1;
     this._errorFor = -1;
-    if (!prepared || prepared.key !== e.id) return;
     this._prepared = null;
     this._adopt(prepared);
     if (this.onCrossfadeTransition) this.onCrossfadeTransition(prepared.track);
+  }
+
+  // A song of the Android Auto queue started: shown and counted, but the service decides
+  // what follows (errors and the end of the list are handled there, not by the page)
+  _onCarTrack(e) {
+    if (!e.song || typeof e.song !== 'object') return;
+    const track = e.song;
+    this._external = true;
+    this._loadId = e.loadId;
+    this._endedFor = -1;
+    this._errorFor = -1;
+    this._prepared = null;
+    this.currentTrack = track;
+    this._media.src = 'car';
+    this._media.error = null;
+    this._media.currentTime = 0;
+    this._media.duration = track.duration > 0 ? track.duration : NaN;
+    if (this.onExternalTrack) this.onExternalTrack(track);
+  }
+
+  isExternal() {
+    return this._external;
+  }
+
+  externalSkip(direction) {
+    this._native('playerCarSkip', { direction }).catch(() => {});
   }
 
   _adopt(prepared) {
@@ -191,6 +227,7 @@ class AudioEngine {
   // ── Playback ────────────────────────────────────────────────────
   async playTrack(track, startSeconds = 0) {
     if (!track) return;
+    this._external = false; // the page drives playback again
     const playReqId = ++this._playRequestId;
     this._prepareId++; // a prepare still resolving belongs to the previous song
 

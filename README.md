@@ -99,6 +99,30 @@ misma carpeta de datos (`%APPDATA%\chainsaw-music`) y tiene los fuses de Electro
 endurecidos (sin `ELECTRON_RUN_AS_NODE`, sin `--inspect`, integridad del asar).
 `npm.cmd run pack` genera solo la carpeta `dist\win-unpacked` para probar sin instalar.
 
+### APK de Android firmado (release)
+
+1. Crea tu clave una sola vez (elige tú las contraseñas y guárdalas: sin ellas no podrás
+   publicar actualizaciones de la app):
+   ```powershell
+   keytool -genkeypair -v -keystore mobile\android\chainsaw-release.jks -alias chainsaw -keyalg RSA -keysize 4096 -validity 10000
+   ```
+2. Crea `mobile\android\keystore.properties` (no se sube a git):
+   ```
+   storeFile=chainsaw-release.jks
+   storePassword=TU_CONTRASEÑA
+   keyAlias=chainsaw
+   keyPassword=TU_CONTRASEÑA
+   ```
+3. Compila desde `mobile\`:
+   ```powershell
+   npm.cmd run apk:release
+   ```
+   El APK queda en `mobile\android\app\build\outputs\apk\release\`. Sin el paso 2 se genera
+   `app-release-unsigned.apk`, que Android no deja instalar.
+
+Haz una copia de seguridad del `.jks` fuera del equipo: si se pierde, las nuevas versiones no
+podrán instalarse encima de la anterior.
+
 ### Tests
 
 ```powershell
