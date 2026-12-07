@@ -665,6 +665,24 @@ body {
   stroke: currentColor;
 }
 
+/* Small green arrow before the title of downloaded songs (also on the phone, where the
+   download button of each row is hidden) */
+.song-dl-badge {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 15px;
+  height: 15px;
+  margin-right: 6px;
+  border-radius: 50%;
+  background: #34d399;
+  color: #06281c;
+  vertical-align: -2px;
+  flex: none;
+}
+.song-dl-badge[hidden] { display: none; }
+.song-dl-badge svg { width: 10px; height: 10px; }
+
 /* Modals */
 .modal-overlay {
   position: fixed;

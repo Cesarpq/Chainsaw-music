@@ -122,6 +122,7 @@ class AudioEngine {
       // expired stream in place, so it is left as it was (as the <audio> error event does)
       if (this._errorFor === this._loadId) return;
       this._errorFor = this._loadId;
+      this._answerService();
       media.error = { code: s.errorCode || s.error, message: s.error };
       this._setLoading(false);
       if (this.onError) this.onError(s.error);
@@ -138,6 +139,7 @@ class AudioEngine {
       this._setPlaying(false); // the car's queue ended: the page doesn't continue it
     } else if (s.state === 'ended' && this._endedFor !== this._loadId) {
       this._endedFor = this._loadId;
+      this._answerService();
       this._setPlaying(false);
       if (this.onEnded) this.onEnded();
     }
@@ -172,6 +174,31 @@ class AudioEngine {
     this._media.currentTime = 0;
     this._media.duration = track.duration > 0 ? track.duration : NaN;
     if (this.onExternalTrack) this.onExternalTrack(track);
+  }
+
+  // The page is running and takes care of what follows (see PlaybackService.watchForPage)
+  _answerService() {
+    this._native('playerCommandAck', {}).catch(() => {});
+  }
+
+  // The songs after the current one, so the service can go on if the page is frozen
+  setUpcoming(songs) {
+    const keep = ['id', 'videoId', 'title', 'artist', 'album', 'albumId', 'duration', 'durationStr',
+      'thumbnail', 'cover', 'path', 'filePath', 'isLocal', 'isDownloaded', 'isOnline'];
+    const list = (Array.isArray(songs) ? songs : []).slice(0, 30).map((song) => {
+      const out = {};
+      keep.forEach((k) => {
+        const v = song && song[k];
+        if (v === undefined || v === null) return;
+        if (typeof v === 'string' && v.startsWith('data:')) return; // big embedded covers
+        out[k] = v;
+      });
+      return out;
+    }).filter((s) => s.videoId || s.path || s.filePath);
+    const key = JSON.stringify(list);
+    if (key === this._upcomingKey) return;
+    this._upcomingKey = key;
+    this._native('playerSetUpcoming', { songs: list }).catch(() => {});
   }
 
   isExternal() {
@@ -355,6 +382,11 @@ class AudioEngine {
   setCrossfade(seconds) {
     this.crossfadeSeconds = Math.max(0, Math.min(6, seconds));
     this._native('playerSetCrossfade', { seconds: this.crossfadeSeconds }).catch(() => {});
+  }
+
+  // Shuffle and repeat live in app.js; the notification only shows them
+  setPlayModes(shuffle, repeat) {
+    this._native('playerSetModes', { shuffle: !!shuffle, repeat: String(repeat || 'none') }).catch(() => {});
   }
 
   async prepareCrossfadeNext(track) {

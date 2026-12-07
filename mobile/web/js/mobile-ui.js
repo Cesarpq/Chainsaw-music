@@ -161,6 +161,11 @@
       const info = player.querySelector('.player-track-info');
       info?.addEventListener('click', (e) => {
         if (e.target.closest('button')) return;
+        if (info.dataset.swiped === '1') { // a swipe to change the song, not a tap
+          e.preventDefault();
+          e.stopPropagation();
+          return;
+        }
         if (body().classList.contains('m-player-open')) {
           // The artist opens over the app: the sheet steps aside
           if (e.target.closest('#playerTrackArtist')) setTimeout(() => setPlayer(false), 0);
@@ -175,6 +180,37 @@
         document.getElementById(id)?.addEventListener('click', () => setPlayer(false));
       });
     }
+
+    // Swipe the song left / right (mini or full player) to go to the next / previous one
+    const trackInfo = player?.querySelector('.player-track-info');
+    let swipe = null;
+    const moving = () => [trackInfo?.querySelector('.player-text'), body().classList.contains('m-player-open') ? trackInfo?.querySelector('.player-cover-wrap') : null].filter(Boolean);
+    trackInfo?.addEventListener('touchstart', (e) => {
+      swipe = e.touches.length === 1 ? { x: e.touches[0].clientX, y: e.touches[0].clientY, dx: 0, horizontal: null } : null;
+    }, { passive: true });
+    trackInfo?.addEventListener('touchmove', (e) => {
+      if (!swipe) return;
+      swipe.dx = e.touches[0].clientX - swipe.x;
+      const dy = e.touches[0].clientY - swipe.y;
+      if (swipe.horizontal === null && (Math.abs(swipe.dx) > 12 || Math.abs(dy) > 12)) swipe.horizontal = Math.abs(swipe.dx) > Math.abs(dy);
+      if (!swipe.horizontal) return;
+      trackInfo.classList.add('m-swiping');
+      moving().forEach((el) => { el.style.transform = `translateX(${swipe.dx * 0.6}px)`; el.style.opacity = String(Math.max(0.3, 1 - Math.abs(swipe.dx) / 300)); });
+    }, { passive: true });
+    trackInfo?.addEventListener('touchend', () => {
+      if (!swipe) return;
+      const { dx, horizontal } = swipe;
+      swipe = null;
+      trackInfo.classList.remove('m-swiping');
+      moving().forEach((el) => { el.style.transform = ''; el.style.opacity = ''; });
+      if (horizontal) {
+        trackInfo.dataset.swiped = '1';
+        setTimeout(() => { delete trackInfo.dataset.swiped; }, 400);
+      }
+      if (!horizontal || Math.abs(dx) < 70) return;
+      if (dx < 0) window.app?.playNext();
+      else window.app?.playPrevious();
+    }, { passive: true });
 
     // Swipe the sheet down to close it
     let startY = null;
@@ -231,15 +267,167 @@
 
   // ── Mini player only once a song is chosen ──────────────────────
   function watchTrack() {
+    let lastTitle = null;
     const update = () => {
       const has = !!(window.app && window.app.audio && window.app.audio.currentTrack);
       body().classList.toggle('m-has-track', has);
       if (!has) setPlayer(false);
+      // A new song: its cover and title come in with a short animation
+      const title = document.getElementById('playerTrackTitle')?.textContent || '';
+      if (lastTitle !== null && title !== lastTitle) {
+        const info = document.querySelector('.player-track-info');
+        info?.classList.remove('m-track-in');
+        void info?.offsetWidth; // restart the animation
+        info?.classList.add('m-track-in');
+      }
+      lastTitle = title;
     };
     const text = document.querySelector('.player-text');
     if (text) new MutationObserver(update).observe(text, { subtree: true, childList: true, characterData: true });
     window.addEventListener('load', update);
     setTimeout(update, 1500);
+  }
+
+  // ── Music on the phone, like an MP3 player ──────────────────────
+  // Tabs over the local songs: Canciones (the normal list), Artistas, Álbumes and
+  // Carpetas. A group opens its songs in the same list, with a way back.
+  const esc = (t) => String(t ?? '').replace(/[&<>"']/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
+  const LOCAL_TABS = [
+    { mode: 'songs', label: 'Canciones' },
+    { mode: 'artists', label: 'Artistas' },
+    { mode: 'albums', label: 'Álbumes' },
+    { mode: 'folders', label: 'Carpetas' }
+  ];
+
+  function folderOf(song) {
+    let p = String(song.path || song.filePath || '');
+    if (p.startsWith('content://')) {
+      // Picked folders: .../document/primary%3AMusic%2FRock%2Fsong.mp3 → Music/Rock
+      p = decodeURIComponent(p.split('/').pop() || '').replace(/^[^:]*:/, '');
+    }
+    const parts = p.split('/').filter(Boolean);
+    parts.pop();
+    return parts.length ? parts.slice(-2).join(' / ') : 'Sin carpeta';
+  }
+
+  function groupLocal(app, mode) {
+    const groups = new Map();
+    (app.localLibrary || []).forEach((song) => {
+      let name;
+      if (mode === 'artists') name = (app.cleanArtistName ? app.cleanArtistName(song.artist, song.title) : song.artist) || 'Artista desconocido';
+      else if (mode === 'albums') name = String(song.album || '').trim() || 'Sin álbum';
+      else name = folderOf(song);
+      if (!groups.has(name)) groups.set(name, { name, songs: [], cover: '' });
+      const g = groups.get(name);
+      g.songs.push(song);
+      if (!g.cover && song.cover) g.cover = song.cover;
+    });
+    return [...groups.values()].sort((a, b) => a.name.localeCompare(b.name, 'es', { sensitivity: 'base' }));
+  }
+
+  function buildLocal() {
+    const view = document.getElementById('viewLocal');
+    const toolbar = view?.querySelector('.list-toolbar[data-list="local"]');
+    const app = window.app;
+    if (!view || !toolbar || !app || typeof app._renderLocalMusic !== 'function' || view.querySelector('.m-local-tabs')) return;
+
+    const state = { mode: 'songs', group: null };
+    const tabs = document.createElement('div');
+    tabs.className = 'm-local-tabs';
+    tabs.setAttribute('role', 'tablist');
+    tabs.innerHTML = LOCAL_TABS.map((t) => `<button type="button" class="m-local-tab" data-mode="${t.mode}">${t.label}</button>`).join('');
+    const groupsBox = document.createElement('div');
+    groupsBox.className = 'm-local-groups';
+    const groupHead = document.createElement('div');
+    groupHead.className = 'm-local-grouphead';
+    toolbar.before(tabs);
+    toolbar.after(groupHead);
+    groupHead.after(groupsBox);
+    const table = document.getElementById('localSongTable');
+
+    const render = () => {
+      tabs.querySelectorAll('.m-local-tab').forEach((b) => b.classList.toggle('active', b.dataset.mode === state.mode));
+      const hasSongs = (app.localLibrary || []).length > 0;
+      tabs.hidden = !hasSongs;
+      const inGroup = state.mode !== 'songs' && state.group;
+      toolbar.style.display = hasSongs && state.mode === 'songs' ? '' : 'none';
+      groupHead.hidden = !inGroup;
+      groupsBox.hidden = !hasSongs || state.mode === 'songs' || !!inGroup;
+      if (!hasSongs) return;
+      if (state.mode === 'songs') return; // the normal list, drawn by app.js
+      if (inGroup) {
+        const g = groupLocal(app, state.mode).find((x) => x.name === state.group);
+        if (!g) { state.group = null; render(); return; }
+        groupHead.innerHTML = `
+          <button type="button" class="m-local-back" aria-label="Volver">${svg('down')}</button>
+          <div class="m-local-gtitle"><b>${esc(g.name)}</b><span>${g.songs.length} ${g.songs.length === 1 ? 'canción' : 'canciones'}</span></div>
+          <button type="button" class="btn-primary m-local-play">Reproducir</button>`;
+        groupHead.querySelector('.m-local-back').addEventListener('click', () => { state.group = null; render(); });
+        groupHead.querySelector('.m-local-play').addEventListener('click', () => app.playAll ? app.playAll(g.songs) : app.playQueue(g.songs, 0));
+        if (table) table.style.display = 'table';
+        app._renderSongTable('localSongList', g.songs);
+        return;
+      }
+      if (table) table.style.display = 'none';
+      const groups = groupLocal(app, state.mode);
+      groupsBox.innerHTML = groups.map((g, i) => `
+        <button type="button" class="m-local-group" data-i="${i}">
+          <img src="${esc(g.cover || 'assets/default-cover.svg')}" alt="" loading="lazy">
+          <span class="m-local-gtext"><b>${esc(g.name)}</b><span>${g.songs.length} ${g.songs.length === 1 ? 'canción' : 'canciones'}</span></span>
+        </button>`).join('');
+      groupsBox.querySelectorAll('.m-local-group').forEach((el) => {
+        el.addEventListener('click', () => { state.group = groups[Number(el.dataset.i)].name; render(); view.scrollIntoView?.({ block: 'start' }); });
+      });
+    };
+
+    tabs.addEventListener('click', (e) => {
+      const tab = e.target.closest('.m-local-tab');
+      if (!tab) return;
+      state.mode = tab.dataset.mode;
+      state.group = null;
+      if (state.mode === 'songs') app._renderLocalMusic();
+      else render();
+    });
+
+    // app.js redraws the list after scans and changes: the chosen tab stays
+    const original = app._renderLocalMusic.bind(app);
+    app._renderLocalMusic = (...args) => {
+      const result = original(...args);
+      render();
+      return result;
+    };
+    render();
+  }
+
+  // ── Ajustes → Ahorrar datos móviles ─────────────────────────────
+  function buildDataSaver() {
+    const app = window.app;
+    const first = document.querySelector('#viewSettings .settings-group');
+    if (!app || !first || document.getElementById('settingsDataSaver')) return;
+    const group = document.createElement('div');
+    group.className = 'settings-group';
+    group.id = 'settingsDataSaver';
+    group.innerHTML = `
+      <h3 class="settings-title">Ahorrar datos móviles</h3>
+      <p class="settings-desc">Con datos móviles las canciones online se escuchan en una calidad algo menor (unos 70 kbps en vez de 160), que gasta menos de la mitad de datos. Con Wi-Fi y en las descargas la calidad no cambia.</p>
+      <div class="settings-row">
+        <button type="button" class="eq-preset-pill" data-saver="on">Ahorrar datos</button>
+        <button type="button" class="eq-preset-pill" data-saver="off">Mejor calidad siempre</button>
+      </div>`;
+    first.after(group);
+    const apply = (on) => {
+      group.querySelectorAll('[data-saver]').forEach((b) => b.classList.toggle('active', (b.dataset.saver === 'on') === on));
+      window.chainsawAPI?.setDataSaver?.(on);
+    };
+    group.addEventListener('click', (e) => {
+      const btn = e.target.closest('[data-saver]');
+      if (!btn) return;
+      app.userData.settings = app.userData.settings || {};
+      app.userData.settings.dataSaver = btn.dataset.saver === 'on';
+      apply(app.userData.settings.dataSaver);
+      app._saveUserData?.();
+    });
+    apply(app.userData.settings?.dataSaver !== false);
   }
 
   // Called by android-bridge.js on the back button: true when it closed something
@@ -251,7 +439,11 @@
     }
   });
 
-  const start = () => { build(); watchCovers(); watchTrack(); };
+  const startLocal = () => {
+    if (window.app && window.app.userDataLoaded) { buildLocal(); buildDataSaver(); }
+    else setTimeout(startLocal, 300);
+  };
+  const start = () => { build(); watchCovers(); watchTrack(); startLocal(); };
   if (document.readyState === 'loading') document.addEventListener('DOMContentLoaded', start);
   else start();
 })();

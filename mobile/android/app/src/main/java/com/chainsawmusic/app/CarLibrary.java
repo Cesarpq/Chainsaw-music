@@ -278,6 +278,7 @@ final class CarLibrary {
     @Nullable
     private Uri resolveStream(String videoId) throws Exception {
         JSONObject request = new JSONObject().put("action", "resolve").put("videoId", videoId);
+        if (DataSaver.lowQuality(context)) request.put("quality", "low");
         String answer = python(context).callAttr("call", request.toString()).toString();
         String url = new JSONObject(answer).optString("url", "");
         Uri uri = Uri.parse(url);

@@ -74,13 +74,19 @@
     if (!box) return;
     const tiles = [];
     const groups = typeof app._recentAlbums === 'function' ? app._recentAlbums(app.userData.history || []) : [];
-    groups.slice(0, 6).forEach((g) => tiles.push({
-      title: g.title,
-      cover: g.cover,
-      open: () => (g.albumId ? app.openAlbum(g.albumId) : app.playQueue(g.songs, 0))
-    }));
+    const shownPlaylists = new Set();
+    groups.slice(0, 6).forEach((g) => {
+      if (g.ctx && g.ctx.kind === 'playlist') shownPlaylists.add(g.ctx.id);
+      tiles.push({
+        title: g.title,
+        cover: g.cover,
+        open: () => (typeof app._openRecentGroup === 'function'
+          ? app._openRecentGroup(g)
+          : g.albumId ? app.openAlbum(g.albumId) : app.playQueue(g.songs, 0))
+      });
+    });
     (app.userData.playlists || []).forEach((pl) => {
-      if (tiles.length >= 8) return;
+      if (tiles.length >= 8 || shownPlaylists.has(pl.id)) return;
       const first = pl.songs && pl.songs[0];
       tiles.push({
         title: pl.name,
@@ -224,6 +230,15 @@
     btn.className = 'btn-secondary m-shuffle-btn';
     btn.innerHTML = `${svg(ICON.shuffle)}<span>Aleatorio</span>`;
     btn.addEventListener('click', () => {
+      const app = window.app;
+      const list = playButtonId === 'btnPlayCurrentPlaylist'
+        ? app?._applyListView?.('playlist', (app.userData.playlists || []).find(p => p.id === app.selectedPlaylistId)?.songs || [])
+        : playButtonId === 'btnPlayFullAlbum' ? app?.currentAlbum?.tracks
+          : app?.currentArtist?.songs;
+      if (app && typeof app.shuffleList === 'function' && Array.isArray(list)) {
+        app.shuffleList(list);
+        return;
+      }
       const shuffle = document.getElementById('btnShuffle');
       if (shuffle && !shuffle.classList.contains('active')) shuffle.click();
       play.click();

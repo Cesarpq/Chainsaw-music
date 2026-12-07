@@ -24,7 +24,8 @@ class AudioVisualizer {
       { x: 0.85, y: 0.75, vx: -0.0015, vy: -0.0012, r: 0.4 }
     ];
 
-    // Phones: a small canvas, 30 frames per second and no drawing while the app is hidden
+    // Phones: a small canvas, 15 frames per second (1 while paused) and no drawing while
+    // the app is hidden
     this.lowPower = document.documentElement.classList.contains('is-android');
     this._lastFrame = 0;
 
@@ -124,6 +125,7 @@ class AudioVisualizer {
 
   stop() {
     this.isRunning = false;
+    clearTimeout(this._lowPowerTimer);
     if (this.animationId) {
       cancelAnimationFrame(this.animationId);
       this.animationId = null;
@@ -134,13 +136,23 @@ class AudioVisualizer {
   _loop() {
     if (!this.isRunning) return;
     if (this.lowPower) {
-      const now = performance.now();
-      if (document.hidden || now - this._lastFrame < 33) {
+      // 15 frames per second while music plays, one per second while paused, none while
+      // the app is hidden. Waits with a timer rather than asking for every screen frame,
+      // which would keep the phone's CPU and GPU awake.
+      clearTimeout(this._lowPowerTimer);
+      const interval = document.hidden ? 1000 : this.audioEngine.isPlaying ? 66 : 1000;
+      this._lowPowerTimer = setTimeout(() => {
         this.animationId = requestAnimationFrame(() => this._loop());
-        return;
-      }
-      this._lastFrame = now;
+      }, interval);
+      if (document.hidden) return;
+      this._drawFrame();
+      return;
     }
+    this._drawFrame();
+    this.animationId = requestAnimationFrame(() => this._loop());
+  }
+
+  _drawFrame() {
 
     this.audioEngine.getFrequencyData(this.fftData);
 
@@ -158,8 +170,6 @@ class AudioVisualizer {
     } else {
       this._renderSpectrumBars();
     }
-
-    this.animationId = requestAnimationFrame(() => this._loop());
   }
 
   _renderAmbientMesh(bassRatio) {

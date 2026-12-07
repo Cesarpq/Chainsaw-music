@@ -128,6 +128,20 @@ public class ChainsawPlugin extends Plugin {
     }
 
     @Override
+    protected void handleOnResume() {
+        super.handleOnResume();
+        PlaybackService.pageVisible = true;
+        emitPlayerState(); // the progress bar catches up at once
+    }
+
+    // Hidden app: the page hears from the player less often (battery)
+    @Override
+    protected void handleOnPause() {
+        super.handleOnPause();
+        PlaybackService.pageVisible = false;
+    }
+
+    @Override
     protected void handleOnDestroy() {
         if (instance == this) instance = null;
         if (PlaybackService.events == playerEvents) PlaybackService.events = null;
@@ -315,6 +329,53 @@ public class ChainsawPlugin extends Plugin {
         call.resolve();
     }
 
+    /** "Ahorrar datos móviles" on or off: see DataSaver. */
+    @PluginMethod
+    public void setDataSaver(PluginCall call) {
+        DataSaver.enabled = !Boolean.FALSE.equals(call.getBoolean("enabled", true));
+        call.resolve();
+    }
+
+    /** Downloads or an import are running (text) or finished (empty): see TaskService. */
+    @PluginMethod
+    public void backgroundTask(PluginCall call) {
+        String text = call.getString("text", "");
+        TaskService.update(getContext(), text);
+        call.resolve();
+    }
+
+    /** The songs after the current one: the service plays them if the page stops answering. */
+    @PluginMethod
+    public void playerSetUpcoming(PluginCall call) {
+        com.getcapacitor.JSArray list = call.getArray("songs");
+        java.util.List<org.json.JSONObject> songs = new java.util.ArrayList<>();
+        for (int i = 0; list != null && i < list.length() && songs.size() < 50; i++) {
+            org.json.JSONObject song = list.optJSONObject(i);
+            if (song != null) songs.add(song);
+        }
+        withService(call, service -> service.setUpcoming(songs));
+    }
+
+    /** The page got a playerCommand (it is running). */
+    @PluginMethod
+    public void playerCommandAck(PluginCall call) {
+        PlaybackService service = PlaybackService.get();
+        if (service != null) mainHandler.post(service::commandAnswered);
+        call.resolve();
+    }
+
+    /** Shuffle and repeat as the page has them: the notification shows them. */
+    @PluginMethod
+    public void playerSetModes(PluginCall call) {
+        boolean shuffle = Boolean.TRUE.equals(call.getBoolean("shuffle", false));
+        String repeat = call.getString("repeat", "none");
+        PlaybackService.shuffle = shuffle;
+        PlaybackService.repeat = "all".equals(repeat) || "one".equals(repeat) ? repeat : "none";
+        PlaybackService service = PlaybackService.get();
+        if (service != null) mainHandler.post(() -> service.setModes(shuffle, repeat));
+        call.resolve();
+    }
+
     @PluginMethod
     public void playerSetReverb(PluginCall call) {
         AudioEffects.setReverb(Boolean.TRUE.equals(call.getBoolean("enabled", false)),
@@ -491,6 +552,7 @@ public class ChainsawPlugin extends Plugin {
             call.reject("Acción no permitida");
             return;
         }
+        if ("resolve".equals(action) && DataSaver.lowQuality(getContext())) request.put("quality", "low");
         ExecutorService pool = "download".equals(action) ? downloadPool : musicPool;
         pool.execute(() -> {
             try {

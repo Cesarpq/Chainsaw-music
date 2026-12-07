@@ -53,6 +53,9 @@ class ChainsawApp {
     this.searchResults = [];
     this.queue = [];
     this.queueIndex = -1;
+    // Where each queued song was started from (a playlist, an album…), by song id: the
+    // history keeps it so "recently played" shows that list instead of every song's album
+    this._queueContext = new Map();
     this.isShuffle = false;
     this.repeatMode = 'none'; // 'none' | 'all' | 'one' (off by default; the user's choice is saved in settings)
     this.activeView = 'home';
@@ -176,6 +179,7 @@ class ChainsawApp {
     this._setupLocalScanning();
 
     await this._loadUserData();
+    this.userDataLoaded = true; // read by the Android screens (mobile-ui.js)
     this._renderHome();
     this._updateGreeting();
     this._setupSongMenu();
@@ -252,11 +256,11 @@ class ChainsawApp {
 
     // "Reproducir Todo" plays the list as shown (with its search and sort applied)
     document.getElementById('btnPlayAllFavs')?.addEventListener('click', () => {
-      this.playQueue(this._applyListView('favorites', this.userData.favorites), 0);
+      this.playAll(this._applyListView('favorites', this.userData.favorites));
     });
 
     document.getElementById('btnPlayAllRecent')?.addEventListener('click', () => {
-      this.playQueue(this._applyListView('recent', this.userData.history || []), 0);
+      this.playAll(this._applyListView('recent', this.userData.history || []));
     });
 
     document.querySelectorAll('#recentModeBar [data-mode]').forEach(btn => {
@@ -269,7 +273,7 @@ class ChainsawApp {
     });
 
     document.getElementById('btnPlayAllDownloads')?.addEventListener('click', () => {
-      this.playQueue(this._applyListView('downloads', this.userData.downloads || []), 0);
+      this.playAll(this._applyListView('downloads', this.userData.downloads || []));
     });
 
     document.getElementById('btnDeleteDownloads')?.addEventListener('click', (e) => {
@@ -282,7 +286,7 @@ class ChainsawApp {
 
     document.getElementById('btnPlayCurrentPlaylist')?.addEventListener('click', () => {
       const pl = this.userData.playlists.find(p => p.id === this.selectedPlaylistId);
-      if (pl) this.playQueue(this._applyListView('playlist', pl.songs), 0);
+      if (pl) this.playAll(this._applyListView('playlist', pl.songs));
     });
 
     document.getElementById('btnDeletePlaylist')?.addEventListener('click', () => {
@@ -379,7 +383,7 @@ class ChainsawApp {
     document.getElementById('btnBackToSearch')?.addEventListener('click', () => this.goBack());
     document.getElementById('btnBackFromArtist')?.addEventListener('click', () => this.goBack());
     document.getElementById('btnPlayArtist')?.addEventListener('click', () => {
-      if (this.currentArtist && this.currentArtist.songs.length > 0) this.playQueue(this.currentArtist.songs, 0);
+      if (this.currentArtist && this.currentArtist.songs.length > 0) this.playAll(this.currentArtist.songs);
     });
     document.getElementById('btnArtistAllSongs')?.addEventListener('click', () => {
       if (this.currentArtist && this.currentArtist.songsPlaylistId) this.openRemotePlaylist(this.currentArtist.songsPlaylistId);
@@ -387,7 +391,7 @@ class ChainsawApp {
 
     document.getElementById('btnPlayFullAlbum')?.addEventListener('click', () => {
       if (this.currentAlbum && this.currentAlbum.tracks && this.currentAlbum.tracks.length > 0) {
-        this.playQueue(this.currentAlbum.tracks, 0);
+        this.playAll(this.currentAlbum.tracks);
       }
     });
 
@@ -719,8 +723,8 @@ class ChainsawApp {
     }
   }
 
-  _showCollection({ title, subtitle, thumbnail, tracks, playLabel, artistId, sourceId, description }) {
-    this.currentAlbum = { title, tracks, thumbnail, sourceId, description };
+  _showCollection({ title, subtitle, thumbnail, tracks, playLabel, artistId, sourceId, description, kind }) {
+    this.currentAlbum = { title, tracks, thumbnail, sourceId, description, kind };
     this._refreshBulkButtons();
     const coverEl = document.getElementById('albumDetailCover');
     coverEl.onerror = () => { coverEl.src = 'assets/default-cover.svg'; };
@@ -753,6 +757,7 @@ class ChainsawApp {
           playLabel: 'Reproducir Álbum',
           artistId: albumData.artistId,
           sourceId: browseId,
+          kind: 'album',
           description: `Álbum de ${albumData.artist}${albumData.year ? ' · ' + albumData.year : ''}`
         });
       } else {
@@ -781,6 +786,7 @@ class ChainsawApp {
         tracks: pl.tracks,
         playLabel: 'Reproducir',
         sourceId: playlistId,
+        kind: 'remote',
         description: pl.author ? `Guardada de YouTube Music · ${pl.author}` : 'Guardada de YouTube Music'
       });
     } catch (e) {
@@ -962,6 +968,60 @@ class ChainsawApp {
   // ════════════════════════════════════════════════════════════════
   //  Automatic playlists from the listening statistics ("Hechas para ti")
   // ════════════════════════════════════════════════════════════════
+  // ════════════════════════════════════════════════════════════════
+  //  Library clean-up on start
+  // ════════════════════════════════════════════════════════════════
+  // - "Mis Favoritas", the playlist older versions created by themselves, is the same
+  //   idea as Favoritos (the heart): its songs move there and the playlist goes away.
+  // - The same song twice in one list (favorites, a playlist, downloads) stays once.
+  // - Downloaded files found in the folder without a record (the app was closed or
+  //   frozen while it downloaded) get their YouTube id back from the file name
+  //   ("Title-<id>.m4a"), so they are not downloaded again.
+  // Returns true when something changed.
+  _tidyLibrary() {
+    const data = this.userData;
+    let changed = false;
+    const keyOf = s => s && (s.id || s.videoId);
+    const unique = (list, extraKey) => {
+      if (!Array.isArray(list)) return [];
+      const seen = new Set();
+      const out = list.filter((s) => {
+        const keys = [keyOf(s), extraKey && extraKey(s)].filter(Boolean);
+        if (!s || keys.length === 0) return !!s;
+        if (keys.some(k => seen.has(k))) return false;
+        keys.forEach(k => seen.add(k));
+        return true;
+      });
+      if (out.length !== list.length) changed = true;
+      return out;
+    };
+
+    if (!Array.isArray(data.favorites)) data.favorites = [];
+    if (!Array.isArray(data.playlists)) data.playlists = [];
+    const isOldFavorites = p => p && (p.id === 'pl_default_1' || String(p.name || '').trim().toLowerCase() === 'mis favoritas');
+    data.playlists.filter(isOldFavorites).forEach((pl) => {
+      data.favorites.push(...(Array.isArray(pl.songs) ? pl.songs : []).map(s => ({ ...s })));
+      window.chainsawAPI?.removePlaylistCover?.(pl.id)?.catch?.(() => {});
+      changed = true;
+    });
+    data.playlists = data.playlists.filter(p => !isOldFavorites(p));
+
+    // Downloads first: their ids are fixed before the lists are compared
+    const VIDEO_ID_IN_NAME = /-([A-Za-z0-9_-]{11})\.[A-Za-z0-9]+$/;
+    (data.downloads || []).forEach((d) => {
+      if (!d || d.videoId) return;
+      const m = String(d.path || d.filePath || '').match(VIDEO_ID_IN_NAME);
+      if (!m) return;
+      d.videoId = m[1];
+      d.id = m[1];
+      changed = true;
+    });
+    data.downloads = unique(data.downloads, d => d.path || d.filePath);
+    data.favorites = unique(data.favorites);
+    data.playlists.forEach((pl) => { pl.songs = unique(pl.songs); });
+    return changed;
+  }
+
   // Plays, first and last listen of every song counted in the statistics. Songs counted
   // before the dates were recorded get them from their monthly buckets.
   _songListenHistory() {
@@ -1047,6 +1107,7 @@ class ChainsawApp {
       tracks: list.songs,
       playLabel: 'Reproducir',
       sourceId: `smart:${smartId}`,
+      kind: 'smart',
       description: list.description
     });
   }
@@ -1066,7 +1127,11 @@ class ChainsawApp {
     const shelvesEl = document.getElementById('homeShelves');
     try {
       const res = await window.chainsawAPI.getHome();
-      const shelves = (res?.shelves || []).filter(sh => sh.items.length > 0);
+      // Albums are left out of the recommendations: YouTube Music's playlists (and mixes)
+      // change over time, an album is always the same
+      const shelves = (res?.shelves || [])
+        .map(sh => ({ ...sh, items: (sh.items || []).filter(item => this._cardKind(item) !== 'album') }))
+        .filter(sh => sh.items.length > 0);
       if (shelves.length === 0) throw new Error('Sin recomendaciones');
       this.homeShelves = shelves;
       shelvesEl.innerHTML = shelves.map((sh, i) => `
@@ -1202,7 +1267,7 @@ class ChainsawApp {
             <div class="song-cell-info">
               <img class="song-table-cover" src="${this.escapeHTML(coverUrl)}" alt="Cover" loading="lazy">
               <div class="song-title-group">
-                <span class="song-cell-title">${this.escapeHTML(song.title)}</span>
+                <span class="song-cell-title"><span class="song-dl-badge" title="Descargada: suena sin internet"${isDownloaded ? '' : ' hidden'}><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="3"><path d="M12 4v11"></path><polyline points="7 11 12 16 17 11"></polyline><line x1="6" y1="20" x2="18" y2="20"></line></svg></span>${this.escapeHTML(song.title)}</span>
                 ${song.album && song.album !== song.title ? `<span class="song-cell-artist" style="font-size: 11px; color: var(--text-muted);">${this.escapeHTML(song.album)}</span>` : ''}
               </div>
             </div>
@@ -1302,7 +1367,20 @@ class ChainsawApp {
       return;
     }
 
+    // Going back to (or ahead to) a song of the list that is already playing: jump to it
+    // and keep the queue as it is (songs added with "play next" stay where they were)
+    const ctx = this._listContext();
+    const songKey = song.id || song.videoId;
+    const queued = this.queue.findIndex(s => (s.id || s.videoId) === songKey);
+    const queuedCtx = this._queueContext.get(songKey);
+    if (queued >= 0 && ctx && queuedCtx && queuedCtx.kind === ctx.kind && queuedCtx.id === ctx.id) {
+      if (queued !== this.queueIndex) this._playIndex(queued);
+      else this.playSong(this.queue[queued]);
+      return;
+    }
+
     this._rememberCurrent();
+    this._tagContext(list.slice(index), ctx);
     const songId = s => s.id || s.videoId;
     const block = list.slice(index);
     const blockIds = new Set(block.map(songId));
@@ -1337,6 +1415,8 @@ class ChainsawApp {
     this._refreshDownloadButtons(id);
 
     let ok = false;
+    const taskKey = `dl:${id}`;
+    if (!quiet) this._setBackgroundTask(taskKey, `Descargando "${song.title || 'canción'}"`);
     try {
       const res = await window.chainsawAPI?.downloadSong(song);
       const dlPath = res ? (res.path || res.filePath) : null;
@@ -1357,19 +1437,16 @@ class ChainsawApp {
         this._cacheCovers([downloadedRecord, song]);
         this.lyrics?.prefetch(song); // so the lyrics also show without internet
         this._saveUserData();
-        this._updateBadges();
         ok = true;
-
-        // Update player download button if currently playing
-        if (this.audio.currentTrack && (this.audio.currentTrack.id || this.audio.currentTrack.videoId) === id) {
-          this._updatePlayerMetadata(this.audio.currentTrack);
-        }
+        // Every screen shows it as downloaded at once (Descargas lists it right away)
+        this._songStatesChanged();
       } else if (!quiet) {
         this._showToast(`No se pudo descargar "${song.title}": ${res?.error || 'error desconocido'}`);
       }
     } catch (err) {
       if (!quiet) this._showToast(`No se pudo descargar "${song.title}": ${err.message}`);
     } finally {
+      this._setBackgroundTask(taskKey, null);
       this.downloadingIds.delete(id);
       this._refreshDownloadButtons(id);
     }
@@ -1380,6 +1457,9 @@ class ChainsawApp {
   _refreshDownloadButtons(id) {
     const isDownloaded = this.userData.downloads?.some(d => (d.id || d.videoId) === id);
     const isDownloading = this.downloadingIds.has(id);
+    document.querySelectorAll(`.song-row[data-id="${CSS.escape(String(id))}"] .song-dl-badge`).forEach((badge) => {
+      badge.hidden = !isDownloaded;
+    });
     document.querySelectorAll(`.song-row[data-id="${CSS.escape(String(id))}"] [data-action="download"]`).forEach(btn => {
       btn.classList.toggle('downloaded', !!isDownloaded);
       btn.title = isDownloaded ? 'Descargada (Offline)' : 'Descargar para escuchar sin internet';
@@ -1424,6 +1504,17 @@ class ChainsawApp {
     this._refreshBulkButtons();
   }
 
+  // Android: while something long runs (downloads, importing a playlist) a notification
+  // keeps the app working with the screen off or another app open. One text per task.
+  _setBackgroundTask(key, text) {
+    if (!window.chainsawAPI?.setBackgroundTask) return;
+    this._tasks = this._tasks || new Map();
+    if (text) this._tasks.set(key, text);
+    else this._tasks.delete(key);
+    const texts = [...this._tasks.values()];
+    window.chainsawAPI.setBackgroundTask(texts.length ? texts[texts.length - 1] : null);
+  }
+
   async _runBulkDownload(songs, key) {
     const isDone = (s) => this.userData.downloads?.some(d => (d.id || d.videoId) === (s.id || s.videoId));
     const pending = songs.filter(s => s.videoId && !isDone(s) && !this.downloadingIds.has(s.id || s.videoId));
@@ -1438,9 +1529,11 @@ class ChainsawApp {
     for (let i = 0; i < pending.length && !job.cancelled; i++) {
       job.done = i;
       this._refreshBulkButtons();
+      this._setBackgroundTask('bulk', `Descargando ${i + 1} de ${pending.length}: ${pending[i].title || ''}`);
       if (await this.handleDownload(pending[i], null, { quiet: true })) ok++;
       else failed++;
     }
+    this._setBackgroundTask('bulk', null);
     this._bulkDownload = null;
     this._refreshBulkButtons();
     if (this.activeView === 'downloads') this._renderDownloads();
@@ -1488,12 +1581,7 @@ class ChainsawApp {
 
     this.userData.downloads = this.userData.downloads.filter(d => (d.id || d.videoId) !== id);
     this._saveUserData();
-    this._updateBadges();
-    this._renderDownloads();
-
-    if (this.audio.currentTrack && (this.audio.currentTrack.id || this.audio.currentTrack.videoId) === id) {
-      this._updatePlayerMetadata(this.audio.currentTrack);
-    }
+    this._songStatesChanged();
   }
 
   _formatBytes(bytes) {
@@ -1527,8 +1615,7 @@ class ChainsawApp {
     }
     this.userData.downloads = (this.userData.downloads || []).filter(d => !removed.has(d));
     this._saveUserData();
-    this._updateBadges();
-    this._renderDownloads();
+    this._songStatesChanged();
     this._showToast(`${removed.size} ${removed.size === 1 ? 'descarga eliminada' : 'descargas eliminadas'}${inUse ? ` (${inUse} en uso, no se borraron)` : ''}`);
   }
 
@@ -1668,9 +1755,36 @@ class ChainsawApp {
     });
   }
 
-  playQueue(list, startIndex = 0) {
+  // "Reproducir" of a list: from the first song, or from a random one in shuffle (so
+  // shuffle doesn't always begin with the same song)
+  playAll(list) {
+    if (!list || list.length === 0) return;
+    let start = 0;
+    if (this.isShuffle) {
+      const playable = list.map((s, i) => (this._isPlayable(s) ? i : -1)).filter(i => i >= 0);
+      if (playable.length) start = playable[Math.floor(Math.random() * playable.length)];
+    }
+    this.playQueue(list, start);
+  }
+
+  // The shuffle button of a list screen. When that list is already playing, shuffle is
+  // only turned on: the song keeps playing and the list doesn't start over.
+  shuffleList(list) {
+    if (!list || list.length === 0) return;
+    const current = this.audio.currentTrack;
+    const currentId = current && (current.id || current.videoId);
+    const playingFromIt = currentId && this.audio.isPlaying && list.some(s => (s.id || s.videoId) === currentId)
+      && this.queue.some(s => (s.id || s.videoId) === currentId);
+    if (!this.isShuffle) this._setShuffle(true, { quiet: true });
+    if (!playingFromIt) this.playAll(list);
+  }
+
+  // ctx: where the list comes from (see _listContext); by default, the screen on view
+  playQueue(list, startIndex = 0, ctx) {
     if (!list || list.length === 0) return;
     this.queue = [...list];
+    this._queueContext.clear();
+    this._tagContext(list, ctx === undefined ? this._listContext() : ctx);
     this._shufflePlayed.clear();
     this._backStack = [];
     // Start at the first playable track from startIndex (album tracks can be unavailable)
@@ -1678,6 +1792,34 @@ class ChainsawApp {
     this.queueIndex = offset >= 0 ? startIndex + offset : startIndex;
     this.playSong(this.queue[this.queueIndex]);
     this._renderQueueList();
+  }
+
+  // The list the screen on view stands for, when a song is played from it: the history
+  // groups songs by it. Search results, artist pages and the home screen have none.
+  _listContext() {
+    if (this.activeView === 'playlist' && this.selectedPlaylistId) {
+      const pl = (this.userData.playlists || []).find(p => p.id === this.selectedPlaylistId);
+      return pl ? { kind: 'playlist', id: pl.id, title: pl.name } : null;
+    }
+    if (this.activeView === 'albumDetail' && this.currentAlbum?.sourceId && this.currentAlbum.kind) {
+      const { kind, sourceId, title, thumbnail } = this.currentAlbum;
+      const cover = typeof thumbnail === 'string' && !thumbnail.startsWith('data:') ? thumbnail : '';
+      return { kind, id: sourceId, title: title || '', cover };
+    }
+    if (this.activeView === 'favorites') return { kind: 'view', id: 'favorites', title: 'Favoritos' };
+    if (this.activeView === 'downloads') return { kind: 'view', id: 'downloads', title: 'Descargas' };
+    return null;
+  }
+
+  _tagContext(songs, ctx) {
+    (songs || []).forEach((s) => {
+      const id = s && (s.id || s.videoId);
+      if (!id) return;
+      // Songs replayed from the history keep the list they first came from
+      const c = ctx || (s.ctx && typeof s.ctx === 'object' ? s.ctx : null);
+      if (c) this._queueContext.set(id, c);
+      else this._queueContext.delete(id);
+    });
   }
 
   // Downloaded songs always play from the local file
@@ -1906,7 +2048,15 @@ class ChainsawApp {
       lyricsHeroArtist.classList.toggle('artist-link', this._canOpenArtist(song));
     }
     this._syncTray();
+    this._refreshPlayerButtons(song);
+  }
 
+  // The player bar's heart and download button for the song shown in it
+  _refreshPlayerButtons(song) {
+    if (!song) return;
+    const id = song.id || song.videoId;
+    const btnLike = document.getElementById('btnPlayerLike');
+    const btnDownload = document.getElementById('btnPlayerDownload');
     const isFav = this.userData.favorites.some(f => (f.id || f.videoId) === id);
     if (btnLike) {
       if (isFav) btnLike.classList.add('liked');
@@ -1928,7 +2078,11 @@ class ChainsawApp {
 
   _recordHistory(song) {
     // A copy: queue entries (like autoplay suggestions) must not be shared with the history
-    this.userData.history = [{ ...song }, ...this.userData.history.filter(s => (s.id || s.videoId) !== (song.id || song.videoId))].slice(0, 50);
+    const entry = { ...song };
+    delete entry.ctx;
+    const ctx = this._queueContext.get(song.id || song.videoId);
+    if (ctx) entry.ctx = ctx;
+    this.userData.history = [entry, ...this.userData.history.filter(s => (s.id || s.videoId) !== (song.id || song.videoId))].slice(0, 50);
     this._saveUserData();
     this._updateBadges();
     if (this.activeView === 'recent') this._renderRecent();
@@ -1957,24 +2111,13 @@ class ChainsawApp {
       this.playPrevious();
     });
 
-    btnShuffle?.addEventListener('click', () => {
-      this.isShuffle = !this.isShuffle;
-      btnShuffle.classList.toggle('active', this.isShuffle);
-      this._shufflePlayed.clear();
-      const currentId = this.audio.currentTrack && (this.audio.currentTrack.id || this.audio.currentTrack.videoId);
-      if (currentId) this._shufflePlayed.add(currentId);
-      this._planNext();
-    });
+    btnShuffle?.addEventListener('click', () => this._setShuffle(!this.isShuffle));
 
     this._applyRepeatUI();
 
     btnRepeat?.addEventListener('click', () => {
       const order = ['all', 'one', 'none'];
-      this.repeatMode = order[(order.indexOf(this.repeatMode) + 1) % order.length];
-      this._applyRepeatUI();
-      this.userData.settings.repeatMode = this.repeatMode;
-      this._saveUserData();
-      this._planNext();
+      this._setRepeat(order[(order.indexOf(this.repeatMode) + 1) % order.length]);
     });
 
     btnPlayerLike?.addEventListener('click', () => {
@@ -2197,6 +2340,9 @@ class ChainsawApp {
       else if (command === 'prev') this.playPrevious();
       else if (command === 'mini') this.toggleMiniPlayer();
       else if (command === 'flush') this._flushSave(true); // the window is closing
+      // Shuffle / repeat buttons of the Android notification
+      else if (command === 'shuffle:on' || command === 'shuffle:off') this._setShuffle(command === 'shuffle:on');
+      else if (typeof command === 'string' && command.startsWith('repeat:')) this._setRepeat(command.slice(7));
     });
     document.getElementById('btnMiniPlayer')?.addEventListener('click', () => this.toggleMiniPlayer());
     this._syncTray();
@@ -2486,8 +2632,8 @@ class ChainsawApp {
     this._cacheCovers([...this.userData.favorites, ...this.userData.playlists.flatMap(p => p.songs)]);
     this._saveUserData();
     this._renderPlaylistsSidebar();
-    this._updateBadges();
     this._rerenderList(this.activeView);
+    this._songStatesChanged({ rerender: false });
     const added = summary.favorites + summary.playlists + summary.playlistSongs;
     this._showToast(added === 0
       ? 'Ya tenías todo lo de ese archivo: no se añadió nada'
@@ -2757,6 +2903,7 @@ class ChainsawApp {
     if (this._sleepAtTrackEnd) {
       // Sleep timer "al terminar la canción": nothing follows this song
       this._nextPlan = { idx: null, id: null };
+      this.audio.setUpcoming?.([]);
       this._renderUpNext();
       this.audio.prepareCrossfadeNext(null).catch(() => {});
       return;
@@ -2766,6 +2913,7 @@ class ChainsawApp {
     const song = idx === null ? null : this.queue[idx];
     this._nextPlan = { idx, id: song ? (song.id || song.videoId) : null };
     this._renderUpNext();
+    this.audio.setUpcoming?.(this._upcomingSongs(idx));
 
     // End of the queue with autoplay on: fetch similar songs, then plan again
     if (idx === null && this._autoplayEnabled()) {
@@ -2785,6 +2933,37 @@ class ChainsawApp {
       this.audio.prepareCrossfadeNext(null).catch(() => {});
       if (!playable.isLocal && playable.videoId) window.chainsawAPI?.prefetchStream(playable.videoId);
     }
+  }
+
+  // The songs that would play after the current one, starting with the planned next one,
+  // in the order the app would choose them (Android plays them if the page is frozen)
+  _upcomingSongs(firstIdx) {
+    if (firstIdx === null || firstIdx === undefined) {
+      const current = this.queue[this.queueIndex];
+      // Repeat one with nothing else planned: the same song again
+      return this.repeatMode === 'one' && current ? Array(10).fill(this._withDownload(current)) : [];
+    }
+    const order = [firstIdx];
+    const len = this.queue.length;
+    if (this.isShuffle) {
+      const rest = [];
+      this.queue.forEach((s, i) => {
+        if (i !== firstIdx && i !== this.queueIndex && !this._shufflePlayed.has(s.id || s.videoId)) rest.push(i);
+      });
+      for (let i = rest.length - 1; i > 0; i--) {
+        const j = Math.floor(Math.random() * (i + 1));
+        [rest[i], rest[j]] = [rest[j], rest[i]];
+      }
+      order.push(...rest);
+    } else {
+      for (let step = 1; step < len; step++) {
+        const i = firstIdx + step;
+        if (i >= len && this.repeatMode !== 'all') break;
+        if (i % len === this.queueIndex && this.repeatMode !== 'all') break;
+        order.push(i % len);
+      }
+    }
+    return order.slice(0, 30).map(i => this.queue[i]).filter(s => s && this._isPlayable(s)).map(s => this._withDownload(s));
   }
 
   // Current queue position of the planned next song: null means "stop here",
@@ -2819,10 +2998,40 @@ class ChainsawApp {
     this._pendingSeekRatio = ratio; // playSong clears it synchronously, before its first await
   }
 
+  _setShuffle(on, { quiet = false } = {}) {
+    this.isShuffle = !!on;
+    const btn = document.getElementById('btnShuffle');
+    if (btn) {
+      btn.classList.toggle('active', this.isShuffle);
+      btn.title = this.isShuffle ? 'Aleatorio: activado' : 'Aleatorio: desactivado';
+    }
+    if (!quiet) this._showToast(this.isShuffle ? 'Aleatorio activado' : 'Aleatorio desactivado');
+    this._shufflePlayed.clear();
+    const currentId = this.audio.currentTrack && (this.audio.currentTrack.id || this.audio.currentTrack.videoId);
+    if (currentId) this._shufflePlayed.add(currentId);
+    this._syncPlayModes();
+    this._planNext();
+  }
+
+  _setRepeat(mode) {
+    this.repeatMode = ['all', 'one', 'none'].includes(mode) ? mode : 'none';
+    this._applyRepeatUI();
+    this._showToast({ all: 'Repetir: toda la lista', one: 'Repetir: esta canción', none: 'Repetir desactivado' }[this.repeatMode]);
+    this.userData.settings.repeatMode = this.repeatMode;
+    this._saveUserData();
+    this._planNext();
+  }
+
+  // Android shows shuffle and repeat in the media notification
+  _syncPlayModes() {
+    this.audio?.setPlayModes?.(this.isShuffle, this.repeatMode);
+  }
+
   _applyRepeatUI() {
+    this._syncPlayModes();
     const btnRepeat = document.getElementById('btnRepeat');
     if (!btnRepeat) return;
-    const titles = { all: 'Repetir todas', one: 'Repetir una', none: 'Repetir desactivado' };
+    const titles = { all: 'Repetir: toda la lista', one: 'Repetir: esta canción', none: 'Repetir: desactivado' };
     btnRepeat.classList.toggle('active', this.repeatMode !== 'none');
     btnRepeat.classList.toggle('repeat-one', this.repeatMode === 'one');
     btnRepeat.title = titles[this.repeatMode] || titles.none;
@@ -3209,23 +3418,8 @@ class ChainsawApp {
     }
 
     this._saveUserData();
-    this._updateBadges();
-
-    if (this.audio.currentTrack && (this.audio.currentTrack.id || this.audio.currentTrack.videoId) === id) {
-      const btnLike = document.getElementById('btnPlayerLike');
-      if (btnLike) btnLike.classList.toggle('liked', existingIndex < 0);
-    }
-
-    // Update the heart in every table row showing this song
-    document.querySelectorAll(`.song-row[data-id="${CSS.escape(String(id))}"] [data-action="fav"]`).forEach(btn => {
-      btn.classList.toggle('liked', existingIndex < 0);
-    });
-
-    if (this.activeView === 'favorites') {
-      this._renderFavorites();
-    } else {
-      this._highlightCurrentPlayingRows();
-    }
+    // The heart in every list and in the player; Favoritos redraws if it is on screen
+    this._songStatesChanged({ rerender: this.activeView === 'favorites' });
   }
 
   _renderRecent() {
@@ -3253,33 +3447,70 @@ class ChainsawApp {
     this._renderSongTable('recentSongList', shown);
   }
 
-  // History grouped by album, most recent first. Songs without an album stay on their own.
+  // History grouped by where it was played from (a playlist, an album, Favoritos…) or,
+  // without that, by album; most recent first. Songs without either stay on their own.
   _recentAlbums(history) {
     const groups = [];
     const byKey = new Map();
+    const playlists = new Map((this.userData.playlists || []).map(p => [p.id, p]));
+    const LABEL = { playlist: 'Playlist', remote: 'Playlist', smart: 'Hecha para ti', view: '' };
     for (const song of history) {
       if (!song) continue;
-      const album = String(song.album || '').trim();
-      const artist = this.cleanArtistName(song.artist, song.title) || '';
-      const key = song.albumId ? `id:${song.albumId}`
-        : album ? `name:${album.toLowerCase()}|${artist.toLowerCase()}`
-        : `song:${song.id || song.videoId || song.path}`;
-      let group = byKey.get(key);
-      if (!group) {
-        group = {
-          albumId: song.albumId || null,
+      const songCover = song.cover || song.thumbnail || '';
+      let ctx = song.ctx && typeof song.ctx === 'object' && song.ctx.kind && song.ctx.id ? song.ctx : null;
+      if (ctx && ctx.kind === 'playlist' && !playlists.has(ctx.id)) ctx = null; // deleted since
+      let key;
+      let make;
+      if (ctx && ctx.kind !== 'album') {
+        key = `ctx:${ctx.kind}:${ctx.id}`;
+        make = () => {
+          const pl = ctx.kind === 'playlist' ? playlists.get(ctx.id) : null;
+          const first = pl && pl.songs && pl.songs[0];
+          return {
+            ctx,
+            albumId: null,
+            title: (pl ? pl.name : ctx.title) || 'Lista',
+            artist: LABEL[ctx.kind] || '',
+            cover: (pl ? pl.cover || (first && (first.cover || first.thumbnail)) : ctx.cover) || songCover,
+            isAlbum: true
+          };
+        };
+      } else {
+        const albumId = (ctx && ctx.id) || song.albumId || null;
+        const album = String(song.album || (ctx && ctx.title) || '').trim();
+        const artist = this.cleanArtistName(song.artist, song.title) || '';
+        key = albumId ? `id:${albumId}`
+          : album ? `name:${album.toLowerCase()}|${artist.toLowerCase()}`
+          : `song:${song.id || song.videoId || song.path}`;
+        make = () => ({
+          ctx: null,
+          albumId,
           title: album || song.title || 'Canción',
           artist,
-          cover: song.cover || song.thumbnail || '',
-          isAlbum: !!(album || song.albumId),
-          songs: []
-        };
+          cover: (ctx && ctx.cover) || songCover,
+          isAlbum: !!(album || albumId)
+        });
+      }
+      let group = byKey.get(key);
+      if (!group) {
+        group = { ...make(), songs: [] };
         byKey.set(key, group);
         groups.push(group);
       }
       group.songs.push(song);
     }
     return groups;
+  }
+
+  // Opens what a "recently played" group stands for: its playlist, album or list
+  _openRecentGroup(group) {
+    const ctx = group.ctx;
+    if (ctx && ctx.kind === 'playlist') this.navigateTo('playlist', ctx.id);
+    else if (ctx && ctx.kind === 'remote') this.openRemotePlaylist(ctx.id);
+    else if (ctx && ctx.kind === 'smart') this.openSmartPlaylist(String(ctx.id).replace(/^smart:/, ''));
+    else if (ctx && ctx.kind === 'view') this.navigateTo(ctx.id);
+    else if (group.albumId) this.openAlbum(group.albumId); // the whole album
+    else this.playQueue(group.songs, 0, null);
   }
 
   _renderRecentAlbums(groups) {
@@ -3309,12 +3540,9 @@ class ChainsawApp {
       const group = groups[parseInt(card.getAttribute('data-index'), 10)];
       card.querySelector('.card-play-btn')?.addEventListener('click', (e) => {
         e.stopPropagation();
-        this.playQueue(group.songs, 0); // the songs you heard from it
+        this.playQueue(group.songs, 0, null); // the songs you heard from it (each keeps its list)
       });
-      card.addEventListener('click', () => {
-        if (group.albumId) this.openAlbum(group.albumId); // the whole album
-        else this.playQueue(group.songs, 0);
-      });
+      card.addEventListener('click', () => this._openRecentGroup(group));
     });
   }
 
@@ -3882,6 +4110,8 @@ class ChainsawApp {
               pl.songs.push({ ...this.trackToAdd });
               this._cacheCovers([this.trackToAdd]);
               this._saveUserData();
+              this._renderPlaylistsSidebar();
+              this._songStatesChanged({ rerender: this.activeView === 'playlist' && this.selectedPlaylistId === pl.id });
             }
           }
           modal.classList.remove('active');
@@ -4166,6 +4396,7 @@ class ChainsawApp {
     let done = 0;
     const update = () => {
       status.textContent = `${service === 'archivo' ? 'Archivo' : service}: "${title}" · buscando en YouTube Music ${done} de ${tracks.length} (encontradas ${found.filter(Boolean).length})`;
+      this._setBackgroundTask('import', `Importando "${title}": ${done} de ${tracks.length}`);
     };
     update();
 
@@ -4186,7 +4417,11 @@ class ChainsawApp {
         update();
       }
     };
-    await Promise.all([worker(), worker(), worker()]);
+    try {
+      await Promise.all([worker(), worker(), worker()]);
+    } finally {
+      this._setBackgroundTask('import', null);
+    }
     this._importJob = null;
     if (job.cancelled) return;
 
@@ -4260,7 +4495,9 @@ class ChainsawApp {
     const id = song.id || song.videoId;
     pl.songs = pl.songs.filter(s => (s.id || s.videoId) !== id);
     this._saveUserData();
-    this._renderPlaylistView(playlistId);
+    this._renderPlaylistsSidebar();
+    this._songStatesChanged({ rerender: false });
+    if (this.activeView === 'playlist' && this.selectedPlaylistId === playlistId) this._renderPlaylistView(playlistId);
   }
 
   deleteCurrentPlaylist() {
@@ -4284,6 +4521,40 @@ class ChainsawApp {
     if (favBadge) favBadge.textContent = this.userData.favorites.length;
     if (localBadge) localBadge.textContent = this.localLibrary.length;
     if (dlBadge) dlBadge.textContent = this.userData.downloads?.length || 0;
+  }
+
+  // A song's state changed (downloaded or not, favorite or not, in a playlist or not):
+  // every screen shows it at once — the lists already drawn (also the hidden ones, like
+  // a playlist or album opened earlier), the player bar, the counters and the list on
+  // screen when its contents depend on it (Descargas, Favoritos, a playlist).
+  _songStatesChanged({ rerender = true } = {}) {
+    const downloaded = new Set((this.userData.downloads || []).map(d => d.id || d.videoId));
+    const favorites = new Set((this.userData.favorites || []).map(f => f.id || f.videoId));
+    const downloadIcon = `<svg viewBox="0 0 24 24" fill="none" stroke-width="2"><path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4"></path><polyline points="7 10 12 15 17 10"></polyline><line x1="12" y1="15" x2="12" y2="3"></line></svg>`;
+    const doneIcon = `<svg viewBox="0 0 24 24" fill="none" stroke="#34d399" stroke-width="2.5"><polyline points="20 6 9 17 4 12"></polyline></svg>`;
+    document.querySelectorAll('.song-row[data-id]').forEach((row) => {
+      const id = row.getAttribute('data-id');
+      const isDownloaded = downloaded.has(id);
+      const badge = row.querySelector('.song-dl-badge');
+      if (badge) badge.hidden = !isDownloaded;
+      const fav = row.querySelector('[data-action="fav"]');
+      if (fav) fav.classList.toggle('liked', favorites.has(id));
+      const dl = row.querySelector('[data-action="download"]');
+      if (dl && !this.downloadingIds.has(id) && dl.classList.contains('downloaded') !== isDownloaded) {
+        dl.classList.toggle('downloaded', isDownloaded);
+        dl.title = isDownloaded ? 'Descargada (Offline)' : 'Descargar para escuchar sin internet';
+        dl.innerHTML = isDownloaded ? doneIcon : downloadIcon;
+      }
+    });
+    this._highlightCurrentPlayingRows();
+    this._refreshPlayerButtons(this.audio?.currentTrack);
+    this._updateBadges();
+    this._refreshBulkButtons?.();
+    if (!rerender) return;
+    if (this.activeView === 'downloads') this._renderDownloads();
+    else if (this.activeView === 'favorites') this._renderFavorites();
+    else if (this.activeView === 'playlist' && this.selectedPlaylistId) this._renderPlaylistView(this.selectedPlaylistId);
+    else if (this.activeView === 'recent') this._renderRecent();
   }
 
   _highlightCurrentPlayingRows() {
@@ -4440,6 +4711,7 @@ class ChainsawApp {
       if (data) {
         this.userData = { ...this.userData, ...data };
         if (!this.userData.downloads) this.userData.downloads = [];
+        if (this._tidyLibrary()) this._saveUserData();
         const s = data.settings || {};
 
         // Volume
@@ -4556,6 +4828,11 @@ class ChainsawApp {
     const track = queue[index];
     this.queue = queue;
     this.queueIndex = index;
+    this._queueContext.clear();
+    (Array.isArray(pb.contexts) ? pb.contexts : []).forEach((entry) => {
+      if (!entry || !entry.ctx || typeof entry.ctx !== 'object' || !Array.isArray(entry.ids)) return;
+      entry.ids.forEach(id => { if (typeof id === 'string') this._queueContext.set(id, entry.ctx); });
+    });
     this.currentTrack = track;
     this.audio.currentTrack = track;
     this._updatePlayerMetadata(track);
@@ -4650,8 +4927,19 @@ class ChainsawApp {
       position = Number(saved.position) || 0;
       duration = Number(saved.duration) || duration;
     }
+    const queue = this.queue.slice(from, index + 200);
+    // The list each queued song came from, grouped so it is saved once per list
+    const contexts = new Map();
+    queue.forEach((s) => {
+      const id = s && (s.id || s.videoId);
+      const ctx = id && this._queueContext.get(id);
+      if (!ctx) return;
+      if (!contexts.has(ctx)) contexts.set(ctx, []);
+      contexts.get(ctx).push(id);
+    });
     return {
-      queue: this.queue.slice(from, index + 200).map(strip),
+      queue: queue.map(strip),
+      contexts: [...contexts].map(([ctx, ids]) => ({ ctx, ids })),
       index: index - from,
       position: Math.round(position),
       duration: Math.round(duration),

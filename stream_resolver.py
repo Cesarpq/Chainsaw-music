@@ -76,6 +76,15 @@ def get_ydl():
         _thread_state.ydl = yt_dlp.YoutubeDL(ydl_opts_stream)
     return _thread_state.ydl
 
+# Data saver (Android on mobile data): a lighter audio format, about 70 kbps instead of
+# about 160 kbps. Falls back to the usual best audio when no light format exists.
+ydl_opts_stream_low = {**ydl_opts_stream, 'format': 'ba[abr<=80]/ba/b'}
+
+def get_ydl_low():
+    if not hasattr(_thread_state, 'ydl_low'):
+        _thread_state.ydl_low = yt_dlp.YoutubeDL(ydl_opts_stream_low)
+    return _thread_state.ydl_low
+
 def get_ytm():
     if not hasattr(_thread_state, 'ytm'):
         _thread_state.ytm = YTMusic()
@@ -135,12 +144,13 @@ def is_video_id(video_id):
     """Only YouTube video IDs are accepted: yt-dlp would treat any other text as a URL to fetch."""
     return isinstance(video_id, str) and bool(VIDEO_ID_RE.match(video_id))
 
-def resolve_url(video_id):
+def resolve_url(video_id, quality=None):
     if not is_video_id(video_id):
         return {'error': 'Identificador de canción no válido'}
     target = f"https://www.youtube.com/watch?v={video_id}"
     try:
-        info = get_ydl().extract_info(target, download=False)
+        ydl = get_ydl_low() if quality == 'low' else get_ydl()
+        info = ydl.extract_info(target, download=False)
         if not info:
             return None
         
@@ -530,7 +540,7 @@ ACTIONS = {
 def run_action(req):
     try:
         handler = ACTIONS.get(req.get('action', 'resolve'))
-        return handler(req) if handler else resolve_url(req.get('videoId'))
+        return handler(req) if handler else resolve_url(req.get('videoId'), req.get('quality'))
     except Exception as err:
         return {'error': str(err)}
 

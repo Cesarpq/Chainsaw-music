@@ -4,9 +4,11 @@ import android.app.PendingIntent;
 import android.content.ComponentName;
 import android.content.Context;
 import android.content.Intent;
+import android.media.AudioManager;
 import android.os.Handler;
 import android.os.Looper;
 import android.net.Uri;
+import android.os.Bundle;
 import android.os.SystemClock;
 import android.util.Pair;
 import androidx.annotation.NonNull;
@@ -18,6 +20,8 @@ import androidx.media3.common.ForwardingPlayer;
 import androidx.media3.common.MediaItem;
 import androidx.media3.common.PlaybackException;
 import androidx.media3.common.Player;
+import androidx.media3.common.audio.AudioFocusRequestCompat;
+import androidx.media3.common.audio.AudioManagerCompat;
 import androidx.media3.common.audio.AudioProcessor;
 import androidx.media3.common.util.UnstableApi;
 import androidx.media3.datasource.DefaultDataSource;
@@ -27,11 +31,15 @@ import androidx.media3.exoplayer.ExoPlayer;
 import androidx.media3.exoplayer.audio.AudioSink;
 import androidx.media3.exoplayer.audio.DefaultAudioSink;
 import androidx.media3.exoplayer.source.DefaultMediaSourceFactory;
+import androidx.media3.session.CommandButton;
 import androidx.media3.session.LibraryResult;
 import androidx.media3.session.MediaController;
 import androidx.media3.session.MediaLibraryService;
 import androidx.media3.session.MediaSession;
+import androidx.media3.session.SessionCommand;
+import androidx.media3.session.SessionCommands;
 import androidx.media3.session.SessionError;
+import androidx.media3.session.SessionResult;
 import androidx.media3.session.SessionToken;
 import com.google.common.collect.ImmutableList;
 import com.google.common.util.concurrent.Futures;
@@ -81,6 +89,16 @@ public class PlaybackService extends MediaLibraryService {
     static volatile float speed = 1f;
     static volatile float volume = 0.85f;
     static volatile long crossfadeMs = 0;
+    /** The app is on screen: the page's progress bar is updated twice a second, else every 5 s. */
+    static volatile boolean pageVisible = true;
+
+    // Shuffle and repeat buttons of the notification. The page owns the queue, so it owns
+    // these modes too: the buttons ask it to change them and it reports them back
+    // (setModes), which updates the icons.
+    private static final SessionCommand CMD_SHUFFLE = new SessionCommand("chainsaw.SHUFFLE", Bundle.EMPTY);
+    private static final SessionCommand CMD_REPEAT = new SessionCommand("chainsaw.REPEAT", Bundle.EMPTY);
+    static volatile boolean shuffle = false;
+    static volatile String repeat = "none"; // "none" | "all" | "one", as in app.js
 
     private final ExoPlayer[] decks = new ExoPlayer[2];
     private final EqualizerProcessor[] levels = new EqualizerProcessor[2]; // also measure silence
@@ -101,6 +119,24 @@ public class PlaybackService extends MediaLibraryService {
     private boolean carLoading;            // the first song's stream is being found
     private static final String CAR_NEXT_PREFIX = "car:";
     private final Handler main = new Handler(Looper.getMainLooper());
+
+    // ── Going on without the page ──────────────────────────────────
+    // Android may slow down or freeze the page in the background. The page therefore
+    // sends the songs that follow the current one (setUpcoming); when it does not answer a
+    // "next" from the notification, or a song ends with nothing prepared, the service
+    // plays them by itself as its own queue (as for Android Auto) and the page shows them.
+    private List<JSONObject> upcoming = Collections.emptyList();
+    private boolean commandAnswered = true;
+    private static final long PAGE_ANSWER_MS = 3000;
+    private static final long ENDED_TAKEOVER_MS = 6000;
+
+    // ── Audio focus ────────────────────────────────────────────────
+    // Handled here instead of by ExoPlayer so that the music also pauses (not only gets
+    // quieter) when another app plays something short, like a video, and comes back after.
+    private AudioManager audioManager;
+    private AudioFocusRequestCompat focusRequest;
+    private boolean hasFocus;
+    private boolean resumeOnFocusGain;
 
     /** Increases with every song the player starts; the page ignores older states. */
     private int loadId = 0;
@@ -191,6 +227,16 @@ public class PlaybackService extends MediaLibraryService {
                 public void onEvents(@NonNull Player player, @NonNull Player.Events ev) {
                     if (deck == active) notifyState();
                     if (deck == active && player.isPlaying()) startTicker();
+                    if (deck == active && ev.contains(Player.EVENT_PLAY_WHEN_READY_CHANGED)) syncFocus(player);
+                }
+
+                // A song ended with nothing prepared after it: the page picks the next one,
+                // or the service does if the page doesn't (see continueWithoutPage)
+                @Override
+                public void onPlaybackStateChanged(int state) {
+                    if (deck == active && state == Player.STATE_ENDED && carSongs == null && nextItem == null) {
+                        watchForPage(ENDED_TAKEOVER_MS);
+                    }
                 }
 
                 // A song of the car's queue that fails (e.g. an expired stream) is skipped here:
@@ -198,6 +244,7 @@ public class PlaybackService extends MediaLibraryService {
                 @Override
                 public void onPlayerError(@NonNull PlaybackException error) {
                     if (deck == active && carSongs != null) main.post(() -> loadCarSong(carIndex + 1, 0, 0));
+                    else if (deck == active) watchForPage(ENDED_TAKEOVER_MS);
                 }
 
                 @Override
@@ -227,10 +274,20 @@ public class PlaybackService extends MediaLibraryService {
         PendingIntent openApp = PendingIntent.getActivity(this, 0, open,
             PendingIntent.FLAG_IMMUTABLE | PendingIntent.FLAG_UPDATE_CURRENT);
         carLibrary = new CarLibrary(this);
+        audioManager = (AudioManager) getSystemService(Context.AUDIO_SERVICE);
+        focusRequest = new AudioFocusRequestCompat.Builder(AudioManagerCompat.AUDIOFOCUS_GAIN)
+            .setAudioAttributes(new AudioAttributes.Builder()
+                .setUsage(C.USAGE_MEDIA)
+                .setContentType(C.AUDIO_CONTENT_TYPE_MUSIC)
+                .build())
+            .setWillPauseWhenDucked(true) // pause for videos and voice messages instead of playing quieter
+            .setOnAudioFocusChangeListener(this::onFocusChange, main)
+            .build();
         session = new MediaLibrarySession.Builder(this, sessionPlayer(decks[active]), libraryCallback)
             .setSessionActivity(openApp)
             .build();
         addSession(session);
+        session.setMediaButtonPreferences(modeButtons());
         setActiveDeck(0);
 
         instance = this;
@@ -264,7 +321,7 @@ public class PlaybackService extends MediaLibraryService {
             .setAudioAttributes(new AudioAttributes.Builder()
                 .setUsage(C.USAGE_MEDIA)
                 .setContentType(C.AUDIO_CONTENT_TYPE_MUSIC)
-                .build(), false) // audio focus is handled by the deck that plays (see below)
+                .build(), false) // audio focus is handled by the service (see requestFocus)
             .setHandleAudioBecomingNoisy(true) // pause when headphones are unplugged
             .setWakeMode(C.WAKE_MODE_NETWORK)
             .build();
@@ -318,8 +375,70 @@ public class PlaybackService extends MediaLibraryService {
         };
     }
 
+    // ── Shuffle / repeat buttons ───────────────────────────────────
+    private static ImmutableList<CommandButton> modeButtons() {
+        CommandButton shuffleButton = new CommandButton.Builder(shuffle ? CommandButton.ICON_SHUFFLE_ON : CommandButton.ICON_SHUFFLE_OFF)
+            .setSessionCommand(CMD_SHUFFLE)
+            .setDisplayName(shuffle ? "Aleatorio: activado" : "Aleatorio: desactivado")
+            .setSlots(CommandButton.SLOT_OVERFLOW)
+            .build();
+        int repeatIcon = "one".equals(repeat) ? CommandButton.ICON_REPEAT_ONE
+            : "all".equals(repeat) ? CommandButton.ICON_REPEAT_ALL : CommandButton.ICON_REPEAT_OFF;
+        String repeatName = "one".equals(repeat) ? "Repetir: esta canción"
+            : "all".equals(repeat) ? "Repetir: la lista" : "Repetir: desactivado";
+        CommandButton repeatButton = new CommandButton.Builder(repeatIcon)
+            .setSessionCommand(CMD_REPEAT)
+            .setDisplayName(repeatName)
+            .setSlots(CommandButton.SLOT_OVERFLOW)
+            .build();
+        return ImmutableList.of(shuffleButton, repeatButton);
+    }
+
+    /** The page's shuffle and repeat modes changed (or were pressed here). Main thread. */
+    void setModes(boolean shuffleOn, String repeatMode) {
+        shuffle = shuffleOn;
+        repeat = "all".equals(repeatMode) || "one".equals(repeatMode) ? repeatMode : "none";
+        if (session != null) session.setMediaButtonPreferences(modeButtons());
+    }
+
     // ── Library for Android Auto ───────────────────────────────────
     private final MediaLibrarySession.Callback libraryCallback = new MediaLibrarySession.Callback() {
+        // Every controller (notification, lock screen, Android Auto) gets the shuffle and
+        // repeat buttons
+        @NonNull
+        @Override
+        public MediaSession.ConnectionResult onConnect(@NonNull MediaSession session,
+                @NonNull MediaSession.ControllerInfo controller) {
+            SessionCommands commands = MediaSession.ConnectionResult.DEFAULT_SESSION_AND_LIBRARY_COMMANDS.buildUpon()
+                .add(CMD_SHUFFLE)
+                .add(CMD_REPEAT)
+                .build();
+            return new MediaSession.ConnectionResult.AcceptedResultBuilder(session)
+                .setAvailableSessionCommands(commands)
+                .setMediaButtonPreferences(modeButtons())
+                .build();
+        }
+
+        // The new mode shows at once; the page applies it (now, or as soon as Android lets
+        // it run again if it was paused in the background) and confirms it with setModes
+        @NonNull
+        @Override
+        public ListenableFuture<SessionResult> onCustomCommand(@NonNull MediaSession session,
+                @NonNull MediaSession.ControllerInfo controller, @NonNull SessionCommand customCommand,
+                @NonNull Bundle args) {
+            if (CMD_SHUFFLE.customAction.equals(customCommand.customAction)) {
+                setModes(!shuffle, repeat);
+                command(shuffle ? "shuffle:on" : "shuffle:off");
+            } else if (CMD_REPEAT.customAction.equals(customCommand.customAction)) {
+                String next = "none".equals(repeat) ? "all" : "all".equals(repeat) ? "one" : "none";
+                setModes(shuffle, next);
+                command("repeat:" + next);
+            } else {
+                return Futures.immediateFuture(new SessionResult(SessionError.ERROR_NOT_SUPPORTED));
+            }
+            return Futures.immediateFuture(new SessionResult(SessionResult.RESULT_SUCCESS));
+        }
+
         @NonNull
         @Override
         public ListenableFuture<LibraryResult<MediaItem>> onGetLibraryRoot(@NonNull MediaLibrarySession session,
@@ -527,6 +646,7 @@ public class PlaybackService extends MediaLibraryService {
 
     private void wakePageFor(String c) {
         ExoPlayer p = decks[active];
+        if ("next".equals(c)) watchForPage(PAGE_ANSWER_MS);
         if (p.isPlaying() || p.getMediaItemCount() == 0) {
             command(c);
             return;
@@ -543,14 +663,96 @@ public class PlaybackService extends MediaLibraryService {
         }, WAKE_PAGE_MS);
     }
 
-    /** Only the deck that plays holds audio focus (calls and other apps pause it). */
+    /** The songs after the current one, in the order the page would play them. */
+    void setUpcoming(List<JSONObject> songs) {
+        upcoming = songs == null ? Collections.emptyList() : songs;
+    }
+
+    /** The page received a command: it is running and handles it. */
+    void commandAnswered() {
+        commandAnswered = true;
+    }
+
+    /**
+     * Gives the page {@code ms} to react (answer a command or load a song); if it doesn't,
+     * the service goes on with the upcoming songs by itself.
+     */
+    private void watchForPage(long ms) {
+        commandAnswered = false;
+        final int before = loadId;
+        main.postDelayed(() -> {
+            if (commandAnswered || loadId != before || carSongs != null) return;
+            continueWithoutPage();
+        }, ms);
+    }
+
+    private void continueWithoutPage() {
+        if (upcoming.isEmpty()) return; // the end of the queue, or the sleep timer
+        List<JSONObject> songs = new ArrayList<>(upcoming);
+        upcoming = Collections.emptyList();
+        finishFade();
+        clearNext();
+        carSongs = songs;
+        carLoading = true;
+        loadCarSong(0, 0, 0);
+    }
+
+    // ── Audio focus ────────────────────────────────────────────────
+    private void syncFocus(Player player) {
+        if (player.getPlayWhenReady()) {
+            resumeOnFocusGain = false;
+            if (!requestFocus()) player.pause(); // e.g. during a phone call
+        } else if (!resumeOnFocusGain) {
+            abandonFocus(); // paused by the user
+        }
+    }
+
+    private boolean requestFocus() {
+        if (hasFocus) return true;
+        hasFocus = AudioManagerCompat.requestAudioFocus(audioManager, focusRequest) == AudioManager.AUDIOFOCUS_REQUEST_GRANTED;
+        return hasFocus;
+    }
+
+    private void abandonFocus() {
+        if (!hasFocus) return;
+        AudioManagerCompat.abandonAudioFocusRequest(audioManager, focusRequest);
+        hasFocus = false;
+    }
+
+    private void onFocusChange(int change) {
+        ExoPlayer p = decks[active];
+        switch (change) {
+            case AudioManager.AUDIOFOCUS_LOSS: // another music app: stop for good
+                resumeOnFocusGain = false;
+                hasFocus = false;
+                pause();
+                break;
+            case AudioManager.AUDIOFOCUS_LOSS_TRANSIENT:
+            case AudioManager.AUDIOFOCUS_LOSS_TRANSIENT_CAN_DUCK: // a video, a call, a voice note…
+                if (p.getPlayWhenReady()) {
+                    resumeOnFocusGain = true;
+                    pause();
+                }
+                break;
+            case AudioManager.AUDIOFOCUS_GAIN:
+                if (resumeOnFocusGain) {
+                    resumeOnFocusGain = false;
+                    play();
+                }
+                break;
+            default:
+                break;
+        }
+    }
+
+    /** The session follows the deck that plays. */
     private void setActiveDeck(int index) {
         active = index;
         AudioAttributes attrs = new AudioAttributes.Builder()
             .setUsage(C.USAGE_MEDIA)
             .setContentType(C.AUDIO_CONTENT_TYPE_MUSIC)
             .build();
-        decks[active].setAudioAttributes(attrs, true);
+        decks[active].setAudioAttributes(attrs, false);
         decks[1 - active].setAudioAttributes(attrs, false);
         session.setPlayer(sessionPlayer(decks[active]));
     }
@@ -690,7 +892,7 @@ public class PlaybackService extends MediaLibraryService {
             ExoPlayer p = decks[active];
             if (fadeTo != null) stepFade();
             else if (!maybeSkipSilentEnding(p)) maybeStartFade(p);
-            if (++count % 2 == 0) notifyState(); // the page's progress bar, twice a second
+            if (++count % (pageVisible ? 2 : 20) == 0) notifyState(); // the page's progress bar
             if (p.isPlaying() || fadeTo != null) main.postDelayed(this, 250);
         }
     };
@@ -831,6 +1033,8 @@ public class PlaybackService extends MediaLibraryService {
 
     void stopEverything() {
         main.removeCallbacks(ticker);
+        resumeOnFocusGain = false;
+        abandonFocus();
         fadeFrom = null;
         fadeTo = null;
         nextItem = null;

@@ -553,3 +553,19 @@ html:not(.is-android) body.theme-light .m-chip:hover { background: #d8d8de; }
 html:not(.is-android) body.theme-light .eq-preset-pill.active { background: #111; color: #fff; }
 html:not(.is-android) body.theme-light #btnCreatePlaylist > svg,
 html:not(.is-android) body.theme-light #btnImportPlaylist > svg { border-color: rgba(0, 0, 0, 0.2); }
+
+/* ── Shuffle / repeat: clearly on or off ───────────────────────── */
+html:not(.is-android) #btnShuffle,
+html:not(.is-android) #btnRepeat {
+  width: 32px;
+  height: 32px;
+  color: var(--text-muted);
+  opacity: 0.7;
+  transition: background-color 0.2s, color 0.2s, opacity 0.2s;
+}
+html:not(.is-android) #btnShuffle.active,
+html:not(.is-android) #btnRepeat.active {
+  background: color-mix(in srgb, var(--accent) 22%, transparent);
+  color: var(--accent-light);
+  opacity: 1;
+}

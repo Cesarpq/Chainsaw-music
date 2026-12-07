@@ -110,7 +110,7 @@
     return {
       favorites: [],
       downloads: [],
-      playlists: [{ id: 'pl_default_1', name: 'Mis Favoritas', description: 'Tus canciones preferidas', songs: [] }],
+      playlists: [],
       history: [],
       scannedFolders: [],
       settings: { volume: 0.85, equalizerPreset: 'Plano', equalizerGains: [0, 0, 0, 0, 0, 0, 0, 0, 0, 0], theme: 'dark' }
@@ -497,7 +497,11 @@
 
     // Media notification controls come with the playback service
     updatePlayerState: () => {},
-    onPlayerCommand: (callback) => listen('playerCommand', (d) => callback(d.command)),
+    // The service learns that the page got it; otherwise it moves on by itself
+    onPlayerCommand: (callback) => listen('playerCommand', (d) => {
+      native('playerCommandAck').catch(() => {});
+      callback(d.command);
+    }),
     setMiniMode: async () => false,
     toggleFullscreen: (enabled) => native('setFullscreen', { enabled: !!enabled }).then((r) => !!(r && r.enabled)),
 
@@ -531,6 +535,13 @@
 
     loadUserData,
     saveUserData,
+
+    // Android only: lighter streams on mobile data ("Ahorrar datos móviles")
+    setDataSaver: (enabled) => native('setDataSaver', { enabled: enabled !== false }).catch(() => {}),
+
+    // Android only: a notification that keeps the app working in the background while
+    // downloads or an import run (null ends it)
+    setBackgroundTask: (text) => native('backgroundTask', { text: text ? String(text).slice(0, 120) : '' }).catch(() => {}),
 
     // Android only: where the page loads media from (used by audio.js and visualizer.js)
     mediaUrl

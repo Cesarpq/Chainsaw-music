@@ -317,10 +317,9 @@
 .is-android .btn-tool,
 .is-android .btn-player-like { min-width: 40px; min-height: 40px; }
 
-/* In the mini player: only play/pause and next, and a thin progress line */
+/* In the mini player: previous, play/pause and next, and a thin progress line */
 .is-android body:not(.m-player-open) .player-track-info .btn-player-like,
 .is-android body:not(.m-player-open) #btnShuffle,
-.is-android body:not(.m-player-open) #btnPrev,
 .is-android body:not(.m-player-open) #btnRepeat,
 .is-android body:not(.m-player-open) .player-right,
 .is-android body:not(.m-player-open) .time-stamp,
@@ -1598,3 +1597,144 @@ body.theme-light .settings-group { background: #fff; }
   overflow: hidden;
 }
 .m-drawer-logo svg { width: 46px; height: 46px; }
+
+/* ── Shuffle / repeat: clearly on or off ───────────────────────── */
+/* On: a filled circle in the app's color with a label under it; off: a dim icon */
+.m-player-open #btnShuffle,
+.m-player-open #btnRepeat {
+  position: relative;
+  width: 46px;
+  height: 46px;
+  border-radius: 50%;
+  color: rgba(255, 255, 255, 0.45);
+  transition: background-color 0.2s, color 0.2s;
+}
+.m-player-open #btnShuffle.active,
+.m-player-open #btnRepeat.active {
+  background: var(--m-accent, #E8432B);
+  color: #fff;
+}
+.m-player-open #btnShuffle.active::after,
+.m-player-open #btnRepeat.active::after { display: none; }
+.m-player-open #btnShuffle::before,
+.m-player-open #btnRepeat::before {
+  position: absolute;
+  top: calc(100% + 3px);
+  left: 50%;
+  right: auto;
+  transform: translateX(-50%);
+  white-space: nowrap;
+  font-size: 10px;
+  font-weight: 700;
+  letter-spacing: 0.2px;
+  color: rgba(255, 255, 255, 0.5);
+  background: none;
+  min-width: 0;
+  height: auto;
+  line-height: 1.2;
+}
+.m-player-open #btnShuffle::before { content: 'Aleatorio'; }
+.m-player-open #btnShuffle.active::before { content: 'Aleatorio'; color: var(--m-accent, #E8432B); }
+.m-player-open #btnRepeat::before { content: 'Repetir'; }
+.m-player-open #btnRepeat.active::before { content: 'Repetir todo'; color: var(--m-accent, #E8432B); }
+.m-player-open #btnRepeat.repeat-one::before { content: 'Repetir una'; color: var(--m-accent, #E8432B); }
+
+/* ── Swiping the song to change it ─────────────────────────────── */
+.is-android .player-track-info.m-swiping .player-text,
+.is-android .player-track-info.m-swiping .player-cover-wrap { transition: none; }
+.is-android .player-text,
+.is-android .player-cover-wrap { transition: transform 0.22s ease, opacity 0.22s ease; }
+
+/* ── Full player: a little movement ────────────────────────────── */
+/* A slow glow of the cover's colors turns behind everything (a transform: cheap to
+   draw); it stops while paused. A new song's cover pops in. */
+.m-player-open .player-bar { isolation: isolate; }
+.m-player-open .player-bar::after {
+  content: '';
+  position: absolute;
+  inset: -30%;
+  z-index: -1;
+  pointer-events: none;
+  background:
+    radial-gradient(40% 35% at 30% 30%, color-mix(in srgb, var(--m-c1) 55%, transparent) 0%, transparent 70%),
+    radial-gradient(35% 30% at 70% 65%, color-mix(in srgb, var(--m-c2) 45%, transparent) 0%, transparent 70%);
+  animation: m-glow 24s linear infinite;
+  opacity: 0.8;
+}
+body.m-paused.m-player-open .player-bar::after { animation-play-state: paused; }
+@keyframes m-glow {
+  from { transform: rotate(0deg) scale(1); }
+  50% { transform: rotate(180deg) scale(1.12); }
+  to { transform: rotate(360deg) scale(1); }
+}
+.m-player-open .m-track-in .player-cover-wrap { animation: m-cover-in 0.45s cubic-bezier(0.2, 0.9, 0.3, 1.2); }
+.m-player-open .m-track-in .player-text { animation: m-text-in 0.4s ease-out; }
+@keyframes m-cover-in {
+  from { transform: scale(0.86); opacity: 0.4; }
+  to { transform: scale(1); opacity: 1; }
+}
+@keyframes m-text-in {
+  from { transform: translateY(10px); opacity: 0; }
+  to { transform: none; opacity: 1; }
+}
+@media (prefers-reduced-motion: reduce) {
+  .m-player-open .player-bar::after,
+  .m-player-open .m-track-in .player-cover-wrap,
+  .m-player-open .m-track-in .player-text { animation: none; }
+}
+
+/* ── Music on the phone: MP3-player style tabs ─────────────────── */
+.m-local-tabs {
+  display: flex;
+  gap: 8px;
+  overflow-x: auto;
+  padding: 4px 0 12px;
+  scrollbar-width: none;
+}
+.m-local-tabs[hidden] { display: none; }
+.m-local-tab {
+  flex: none;
+  padding: 8px 16px;
+  border-radius: 999px;
+  border: none;
+  background: var(--m-surface);
+  color: var(--text-main);
+  font-size: 14px;
+  font-weight: 600;
+}
+.m-local-tab.active { background: var(--m-accent, #E8432B); color: #fff; }
+.m-local-groups { display: flex; flex-direction: column; gap: 2px; }
+.m-local-groups[hidden] { display: none; }
+.m-local-group {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  width: 100%;
+  padding: 8px 4px;
+  border: none;
+  background: none;
+  color: inherit;
+  text-align: left;
+  border-radius: 10px;
+}
+.m-local-group:active { background: var(--m-surface); }
+.m-local-group img { width: 54px; height: 54px; border-radius: 8px; object-fit: cover; flex: none; }
+.m-local-gtext,
+.m-local-gtitle { display: flex; flex-direction: column; min-width: 0; }
+.m-local-gtext b,
+.m-local-gtitle b { font-size: 15px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.m-local-gtext span,
+.m-local-gtitle span { font-size: 12.5px; color: var(--text-dim); }
+.m-local-grouphead { display: flex; align-items: center; gap: 10px; margin-bottom: 10px; }
+.m-local-grouphead[hidden] { display: none; }
+.m-local-gtitle { flex: 1; }
+.m-local-back {
+  width: 40px;
+  height: 40px;
+  flex: none;
+  border: none;
+  border-radius: 50%;
+  background: var(--m-surface);
+  color: var(--text-main);
+}
+.m-local-back svg { width: 22px; height: 22px; transform: rotate(90deg); }

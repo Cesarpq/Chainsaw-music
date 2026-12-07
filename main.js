@@ -1981,9 +1981,7 @@ handleIpc('load-user-data', async () => {
   let result = {
     favorites: [],
     downloads: [],
-    playlists: [
-      { id: 'pl_default_1', name: 'Mis Favoritas', description: 'Tus canciones preferidas', songs: [] }
-    ],
+    playlists: [],
     history: [],
     scannedFolders: [],
     settings: {
