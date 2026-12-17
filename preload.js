@@ -67,6 +67,11 @@ contextBridge.exposeInMainWorld('chainsawAPI', {
   scanFolder: (folderPath) => ipcRenderer.invoke('scan-folder', folderPath),
   forgetFolder: (folderPath) => ipcRenderer.invoke('forget-folder', folderPath),
   setCloseToTray: (enabled) => ipcRenderer.invoke('set-close-to-tray', !!enabled),
+  // Installed app: { status, version, current }; check: true looks for a new version now
+  getAppUpdate: (check) => ipcRenderer.invoke('get-app-update', check === true),
+  // A downloaded version: closes the app, installs it and opens it again
+  installAppUpdate: () => ipcRenderer.invoke('install-app-update'),
+  onAppNotice: (callback) => subscribe('app-notice', callback),
   // Files and folders dropped on the window: their paths (the page can't see them)
   addDroppedFiles: (files) => {
     const paths = Array.from(files || []).slice(0, 500).map((file) => {

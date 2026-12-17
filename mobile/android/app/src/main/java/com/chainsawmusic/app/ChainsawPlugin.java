@@ -91,6 +91,7 @@ public class ChainsawPlugin extends Plugin {
 
     private final ExecutorService musicPool = Executors.newFixedThreadPool(4);
     private final ExecutorService downloadPool = Executors.newSingleThreadExecutor();
+    private volatile String lastUpdateUrl; // the newer release found by checkAppUpdate
     private final ExecutorService ioPool = Executors.newSingleThreadExecutor(); // library writes stay in order
     private final ExecutorService workPool = Executors.newCachedThreadPool();
     private final CountDownLatch pythonReady = new CountDownLatch(1);
@@ -332,6 +333,44 @@ public class ChainsawPlugin extends Plugin {
         PlaybackService.crossfadeMs = ms;
         PlaybackService service = PlaybackService.get();
         if (service != null) mainHandler.post(() -> service.setCrossfade(ms));
+        call.resolve();
+    }
+
+    /** Latest published version: { version, current, newer, url } (see AppUpdates). */
+    @PluginMethod
+    public void checkAppUpdate(PluginCall call) {
+        workPool.execute(() -> {
+            try {
+                org.json.JSONObject info = AppUpdates.latest(getContext());
+                if (info.optBoolean("newer")) lastUpdateUrl = info.optString("url");
+                call.resolve(new JSObject(info.toString()));
+            } catch (Exception e) {
+                JSObject ret = new JSObject();
+                ret.put("current", AppUpdates.installedVersion(getContext()));
+                ret.put("error", e instanceof java.net.UnknownHostException || e instanceof java.net.SocketTimeoutException
+                    ? "Sin conexión" : "No se pudo comprobar");
+                call.resolve(ret);
+            }
+        });
+    }
+
+    @PluginMethod
+    public void appVersion(PluginCall call) {
+        JSObject ret = new JSObject();
+        ret.put("version", AppUpdates.installedVersion(getContext()));
+        call.resolve(ret);
+    }
+
+    /** Opens the new version's APK download in the browser (only the project's releases). */
+    @PluginMethod
+    public void openAppUpdate(PluginCall call) {
+        String url = lastUpdateUrl;
+        if (url == null || !url.startsWith(AppUpdates.DOWNLOAD_PREFIX)) {
+            call.reject("No hay ninguna versión nueva");
+            return;
+        }
+        Intent view = new Intent(Intent.ACTION_VIEW, Uri.parse(url)).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK);
+        getContext().startActivity(view);
         call.resolve();
     }
 

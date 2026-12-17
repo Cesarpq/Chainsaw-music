@@ -1152,6 +1152,7 @@ app.whenReady().then(() => {
   registerMediaProtocol();
   createWindow();
   createTray();
+  startAppUpdates();
   // After the window: finding Python can take a moment the first time
   if (!streamResolverProcess) startResolverDaemon();
 
@@ -1187,6 +1188,68 @@ let trayState = { title: '', artist: '', isPlaying: false };
 let miniMode = false;
 let normalBounds = null;
 let wasMaximized = false;
+
+// ── App updates (GitHub Releases) ───────────────────────────────
+// The installed app looks for a newer version in the repository's releases (see
+// "publish" in package.json), downloads it in the background and installs it when the
+// app closes, or right away with "Reiniciar y actualizar". electron-updater checks
+// the download against the release's latest.yml (SHA-512). Not in development.
+const UPDATE_CHECK_EVERY_MS = 6 * 60 * 60 * 1000;
+let updater = null;
+let updateState = { status: app.isPackaged ? 'idle' : 'dev', current: app.getVersion() };
+
+function setUpdateState(change) {
+  updateState = { ...updateState, ...change, current: app.getVersion() };
+  if (mainWindow && !mainWindow.isDestroyed()) mainWindow.webContents.send('app-notice', updateState);
+}
+
+function startAppUpdates() {
+  if (!app.isPackaged || updater) return;
+  try {
+    ({ autoUpdater: updater } = require('electron-updater'));
+  } catch (e) {
+    setUpdateState({ status: 'error', error: 'El actualizador no está disponible' });
+    return;
+  }
+  updater.autoDownload = true;
+  updater.autoInstallOnAppQuit = true;
+  updater.allowPrerelease = false;
+  updater.logger = null;
+  updater.on('checking-for-update', () => setUpdateState({ status: 'checking', error: null }));
+  updater.on('update-available', (info) => setUpdateState({ status: 'downloading', version: info.version, percent: 0 }));
+  updater.on('update-not-available', () => setUpdateState({ status: 'none', version: null }));
+  updater.on('download-progress', (p) => setUpdateState({ status: 'downloading', percent: Math.round(p.percent || 0) }));
+  updater.on('update-downloaded', (info) => setUpdateState({ status: 'ready', version: info.version }));
+  updater.on('error', (err) => setUpdateState({ status: 'error', error: friendlyUpdateError(err) }));
+  const check = () => updater.checkForUpdates().catch(() => {}); // reported through 'error'
+  setTimeout(check, 15000); // after the start, which has more important work
+  setInterval(check, UPDATE_CHECK_EVERY_MS).unref?.();
+}
+
+function friendlyUpdateError(err) {
+  const text = String((err && err.message) || err || '');
+  if (/ENOTFOUND|ENETUNREACH|ECONNREFUSED|ETIMEDOUT|net::ERR_/i.test(text)) return 'Sin conexión';
+  if (/404|latest\.yml/i.test(text)) return 'Todavía no hay versiones publicadas';
+  return 'No se pudo comprobar';
+}
+
+handleIpc('get-app-update', async (event, check) => {
+  if (check === true && updater && !['checking', 'downloading', 'ready'].includes(updateState.status)) {
+    setUpdateState({ status: 'checking', error: null });
+    updater.checkForUpdates().catch(() => {});
+  }
+  return updateState;
+});
+
+// "Reiniciar y actualizar": the page saves what it has not written yet, then the app
+// closes, the installer runs silently and the new version opens
+handleIpc('install-app-update', async () => {
+  if (!updater || updateState.status !== 'ready') return false;
+  isQuitting = true;
+  sendPlayerCommand('flush');
+  setTimeout(() => updater.quitAndInstall(true, true), CLOSE_FLUSH_TIMEOUT_MS);
+  return true;
+});
 
 function sendPlayerCommand(command) {
   if (mainWindow && !mainWindow.isDestroyed()) mainWindow.webContents.send('player-command', command);

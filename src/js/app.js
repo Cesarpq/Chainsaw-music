@@ -1509,6 +1509,73 @@ class ChainsawApp {
     this._refreshBulkButtons();
   }
 
+  // ════════════════════════════════════════════════════════════════
+  //  App updates (Ajustes → Versión de la app)
+  // ════════════════════════════════════════════════════════════════
+  // Windows downloads a new version by itself and installs it on closing (or now, with
+  // "Reiniciar y actualizar"); Android says a new version is out and opens its download.
+  _setupAppUpdates() {
+    const group = document.getElementById('settingsUpdateGroup');
+    const status = document.getElementById('appUpdateStatus');
+    const button = document.getElementById('btnCheckAppUpdate');
+    const api = window.chainsawAPI;
+    if (!group || !status || !button) return;
+    if (!api?.getAppUpdate) {
+      group.style.display = 'none';
+      return;
+    }
+    const label = button.querySelector('span') || button;
+    let state = null;
+    let toldReady = null;
+    const render = (s) => {
+      state = s || {};
+      const current = state.current ? `Versión ${state.current}` : 'Versión instalada';
+      let text = current;
+      let action = 'Buscar actualizaciones';
+      switch (state.status) {
+        case 'dev': text = `${current} (en desarrollo: las actualizaciones solo funcionan en la app instalada)`; break;
+        case 'checking': text = `${current} · buscando una versión nueva…`; break;
+        case 'none': text = `${current} · es la más reciente`; break;
+        case 'downloading': text = `${current} · descargando la ${state.version || 'nueva'}${state.percent ? ` (${state.percent} %)` : '…'}`; break;
+        case 'ready':
+          text = `${current} · la ${state.version} está lista: se instalará al cerrar la app`;
+          action = 'Reiniciar y actualizar';
+          break;
+        case 'available':
+          text = `${current} · hay una versión nueva: ${state.version}`;
+          action = 'Descargar la nueva versión';
+          break;
+        case 'error': text = `${current} · ${state.error || 'no se pudo comprobar'}`; break;
+        default: break;
+      }
+      status.textContent = text;
+      label.textContent = action;
+      button.disabled = state.status === 'checking' || state.status === 'downloading' || state.status === 'dev';
+      if ((state.status === 'ready' || state.status === 'available') && toldReady !== state.version) {
+        toldReady = state.version;
+        this._showToast(state.status === 'ready'
+          ? `Chainsaw Music ${state.version} está lista: se instalará al cerrar la app (o en Ajustes → Reiniciar y actualizar)`
+          : `Hay una versión nueva de Chainsaw Music (${state.version}): descárgala en Ajustes`);
+      }
+    };
+    button.addEventListener('click', async () => {
+      if (state?.status === 'ready' && api.installAppUpdate) {
+        label.textContent = 'Instalando…';
+        button.disabled = true;
+        await this._flushSave(true);
+        api.installAppUpdate();
+        return;
+      }
+      if (state?.status === 'available' && api.openAppUpdate) {
+        api.openAppUpdate();
+        return;
+      }
+      render(await api.getAppUpdate(true).catch(() => ({ ...state, status: 'error' })));
+    });
+    api.onAppNotice?.(render);
+    api.getAppUpdate(false).then(render).catch(() => render({ status: 'error' }));
+  }
+
   // Android: while something long runs (downloads, importing a playlist) a notification
   // keeps the app working with the screen off or another app open. One text per task.
   _setBackgroundTask(key, text) {
@@ -2562,6 +2629,7 @@ class ChainsawApp {
   //  Settings: theme and library backup
   // ════════════════════════════════════════════════════════════════
   _setupSettings() {
+    this._setupAppUpdates();
     document.querySelectorAll('#statsPeriods [data-period]').forEach(btn => {
       btn.addEventListener('click', () => {
         this._statsPeriod = btn.dataset.period;

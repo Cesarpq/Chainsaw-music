@@ -93,11 +93,30 @@ Puedes iniciarla de dos formas:
 npm.cmd run dist
 ```
 
-Crea `dist\Chainsaw Music Setup <versión>.exe` (NSIS). El instalador no incluye Python:
+Crea `dist\Chainsaw-Music-Setup-<versión>.exe` (NSIS) y `dist\latest.yml`. El instalador no incluye Python:
 el equipo necesita Python 3 con `pip install -r requirements.txt`. La app instalada usa la
 misma carpeta de datos (`%APPDATA%\chainsaw-music`) y tiene los fuses de Electron
 endurecidos (sin `ELECTRON_RUN_AS_NODE`, sin `--inspect`, integridad del asar).
 `npm.cmd run pack` genera solo la carpeta `dist\win-unpacked` para probar sin instalar.
+
+### Publicar una versión (actualizaciones automáticas)
+
+La app instalada en Windows busca versiones nuevas en las *Releases* de este repositorio,
+las descarga sola y las instala al cerrarse (o con **Ajustes → Reiniciar y actualizar**).
+La de Android avisa y abre la descarga del APK. Para publicar una versión:
+
+1. Sube la versión en `package.json` (`version`) y en `mobile/android/app/build.gradle`
+   (`versionCode` +1 y `versionName`), y haz commit.
+2. Genera el instalador (`npm.cmd run dist`) y el APK (`npm.cmd run apk` en `mobile/`).
+3. Crea la release con la etiqueta `v<versión>` y sube **los tres archivos** de `dist\`
+   (`Chainsaw-Music-Setup-<versión>.exe`, `.exe.blockmap` y `latest.yml`) más el APK:
+
+   ```powershell
+   gh release create v1.0.2 dist\Chainsaw-Music-Setup-1.0.2.exe dist\Chainsaw-Music-Setup-1.0.2.exe.blockmap dist\latest.yml Chainsaw-Music-1.0.2.apk --title "Chainsaw Music 1.0.2" --notes "…"
+   ```
+
+Sin `latest.yml` la app de Windows no ve la versión. El repositorio tiene que ser público
+para que la app pueda leer las releases sin iniciar sesión.
 
 ### APK de Android firmado (release)
 

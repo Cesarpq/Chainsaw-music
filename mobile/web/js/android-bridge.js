@@ -156,6 +156,45 @@
     return result;
   }
 
+  // ── App updates ──────────────────────────────────────────────────
+  // Looked for once when the app starts (at most every 12 hours) and when asked
+  const UPDATE_CHECK_KEY = 'chainsaw.appUpdateCheckedAt';
+  const updateListeners = new Set();
+  let updateState = { status: 'idle' };
+  let updateCheck = null;
+
+  function setUpdateState(state) {
+    updateState = state;
+    updateListeners.forEach((cb) => { try { cb(state); } catch (e) { /* the page's problem */ } });
+  }
+
+  function appUpdate(check) {
+    if (!check) return Promise.resolve(updateState);
+    if (updateCheck) return updateCheck;
+    setUpdateState({ ...updateState, status: 'checking' });
+    updateCheck = native('checkAppUpdate')
+      .then((r) => {
+        try { localStorage.setItem(UPDATE_CHECK_KEY, String(Date.now())); } catch (e) { /* private mode */ }
+        if (r && r.error) return { status: 'error', error: r.error, current: r.current };
+        if (r && r.none) return { status: 'none', current: r.current };
+        return { status: r && r.newer ? 'available' : 'none', version: r && r.version, current: r && r.current };
+      })
+      .catch(() => ({ status: 'error', error: 'No se pudo comprobar' }))
+      .then((state) => { setUpdateState(state); return state; })
+      .finally(() => { updateCheck = null; });
+    return updateCheck;
+  }
+
+  setTimeout(() => {
+    let last = 0;
+    try { last = Number(localStorage.getItem(UPDATE_CHECK_KEY)) || 0; } catch (e) { /* private mode */ }
+    if (Date.now() - last > 12 * 60 * 60 * 1000) appUpdate(true);
+  }, 20000);
+  // The installed version shows at once, without asking GitHub
+  native('appVersion').then((r) => {
+    if (r && r.version && updateState.status === 'idle') setUpdateState({ status: 'idle', current: r.version });
+  }).catch(() => {});
+
   // Saves are coalesced: one write at a time, only the latest data
   let pendingLibrary = null;
   let libraryWrite = null;
@@ -535,6 +574,16 @@
 
     loadUserData,
     saveUserData,
+
+    // Ajustes → Versión de la app: the latest release on GitHub (see AppUpdates.java).
+    // { status: 'none' | 'available' | 'checking' | 'error', version, current }
+    getAppUpdate: (check) => appUpdate(check === true),
+    onAppNotice: (callback) => {
+      if (typeof callback !== 'function') return () => {};
+      updateListeners.add(callback);
+      return () => updateListeners.delete(callback);
+    },
+    openAppUpdate: () => native('openAppUpdate').catch(() => {}),
 
     // Android only: lighter streams on mobile data ("Ahorrar datos móviles")
     setDataSaver: (enabled) => native('setDataSaver', { enabled: enabled !== false }).catch(() => {}),
