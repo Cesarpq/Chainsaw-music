@@ -180,6 +180,9 @@ class ChainsawApp {
 
     await this._loadUserData();
     this.userDataLoaded = true; // read by the Android screens (mobile-ui.js)
+    // The covers of downloaded songs are saved (again) while there is internet, so they
+    // show when listening offline
+    if (!this._isOffline()) setTimeout(() => this._cacheCovers(this.userData.downloads || []), 8000);
     this._renderHome();
     this._updateGreeting();
     this._setupSongMenu();
@@ -1380,9 +1383,11 @@ class ChainsawApp {
     }
 
     this._rememberCurrent();
-    this._tagContext(list.slice(index), ctx);
+    // Search results are not a list to listen through: the chosen song plays and then the
+    // queue goes on as it was (a playlist keeps playing instead of the other results)
+    const block = this.activeView === 'search' ? [song] : list.slice(index);
+    this._tagContext(block, ctx);
     const songId = s => s.id || s.videoId;
-    const block = list.slice(index);
     const blockIds = new Set(block.map(songId));
     const head = this.queue.slice(0, this.queueIndex + 1).filter(s => !blockIds.has(songId(s)));
     const tail = this.queue.slice(this.queueIndex + 1).filter(s => !blockIds.has(songId(s)));
@@ -1843,6 +1848,19 @@ class ChainsawApp {
     if (!song) return false;
     const resolved = this._withDownload(song);
     return !!((resolved.isLocal && resolved.path) || resolved.videoId);
+  }
+
+  // Without internet only downloaded and local songs can play: the queue moves on
+  // through those instead of trying online songs that would fail one by one
+  _isOffline() {
+    return (typeof navigator !== 'undefined' && navigator.onLine === false) || Date.now() < (this._offlineUntil || 0);
+  }
+
+  _canPlayNow(song) {
+    if (!this._isPlayable(song)) return false;
+    if (!this._isOffline()) return true;
+    const resolved = this._withDownload(song);
+    return !!(resolved.isLocal && resolved.path);
   }
 
   async playSong(song) {
@@ -2836,10 +2854,16 @@ class ChainsawApp {
         return;
       }
 
-      this._showToast(track?.title ? `No se pudo reproducir "${track.title}"` : 'No se pudo reproducir la canción');
+      // An online song failing without a connection: for a minute only downloaded songs
+      // are chosen, and the next one starts at once
+      const offlineFailure = track && !track.isLocal && (this._isOffline() || navigator.onLine === false);
+      if (track && !track.isLocal && navigator.onLine === false) this._offlineUntil = Date.now() + 60000;
+      this._showToast(offlineFailure
+        ? `Sin conexión: "${track.title || 'esta canción'}" no está descargada`
+        : track?.title ? `No se pudo reproducir "${track.title}"` : 'No se pudo reproducir la canción');
       if (trackId) this._shufflePlayed.add(trackId);
 
-      this._consecutiveFailures++;
+      if (!offlineFailure) this._consecutiveFailures++;
       if (this._consecutiveFailures >= 3) {
         // Several online songs failing in a row usually means yt-dlp is out of date
         this._showToast('Reproducción detenida: fallaron varias canciones seguidas. Si se repite, actualiza yt-dlp en Ajustes');
@@ -2852,7 +2876,7 @@ class ChainsawApp {
       this._skipTimer = setTimeout(() => {
         this._skipTimer = null;
         this._playIndex(next, false);
-      }, 1800);
+      }, offlineFailure ? 300 : 1800);
     };
 
     // When dual-deck crossfade transitions to the next track
@@ -2870,6 +2894,29 @@ class ChainsawApp {
       this._renderUpNext?.();
       this.lyrics?.fetchLyrics(track);
       this._recordHistory(track);
+    };
+
+    // Android: the player service went on alone with the queue's next songs while the page
+    // was frozen; the page finds the song in its queue and carries on from there
+    this.audio.canAdopt = (track) => {
+      const id = track && (track.id || track.videoId);
+      return !!id && this.queue.some(s => (s.id || s.videoId) === id);
+    };
+    this.audio.onAdoptedTrack = (track) => {
+      const id = track.id || track.videoId;
+      const idx = this.queue.findIndex(s => (s.id || s.videoId) === id);
+      if (idx < 0) return;
+      this._rememberCurrent();
+      this.queueIndex = idx;
+      this.currentTrack = track;
+      this._startListenSession(track);
+      this._shufflePlayed.add(id);
+      this._updatePlayerMetadata(track);
+      this._renderQueueList();
+      this._highlightCurrentPlayingRows();
+      this.lyrics?.fetchLyrics(track);
+      this._recordHistory(this.queue[idx]);
+      this._planNext();
     };
 
     this.audio.onCrossfadeTransition = (nextTrack) => {
@@ -2916,7 +2963,7 @@ class ChainsawApp {
     this.audio.setUpcoming?.(this._upcomingSongs(idx));
 
     // End of the queue with autoplay on: fetch similar songs, then plan again
-    if (idx === null && this._autoplayEnabled()) {
+    if (idx === null && this._autoplayEnabled() && !this._isOffline()) {
       this._extendWithRadio().then(added => { if (added) this._planNext(); });
     }
 
@@ -2963,7 +3010,7 @@ class ChainsawApp {
         order.push(i % len);
       }
     }
-    return order.slice(0, 30).map(i => this.queue[i]).filter(s => s && this._isPlayable(s)).map(s => this._withDownload(s));
+    return order.map(i => this.queue[i]).filter(s => s && this._canPlayNow(s)).slice(0, 30).map(s => this._withDownload(s));
   }
 
   // Current queue position of the planned next song: null means "stop here",
@@ -3053,14 +3100,14 @@ class ChainsawApp {
       const pick = this._randomUnplayedIndex();
       if (pick !== null || !wrap) return pick;
       this._shufflePlayed.clear();
-      return this._randomUnplayedIndex() ?? (this._isPlayable(this.queue[this.queueIndex]) ? this.queueIndex : null);
+      return this._randomUnplayedIndex() ?? (this._canPlayNow(this.queue[this.queueIndex]) ? this.queueIndex : null);
     }
 
     for (let step = 1; step <= len; step++) {
       const i = this.queueIndex + step;
       if (i >= len && !wrap) return null;
       const idx = i % len;
-      if (this._isPlayable(this.queue[idx])) return idx;
+      if (this._canPlayNow(this.queue[idx])) return idx;
     }
     return null;
   }
@@ -3068,7 +3115,7 @@ class ChainsawApp {
   _randomUnplayedIndex() {
     const candidates = [];
     this.queue.forEach((s, i) => {
-      if (i !== this.queueIndex && !this._shufflePlayed.has(s.id || s.videoId) && this._isPlayable(s)) {
+      if (i !== this.queueIndex && !this._shufflePlayed.has(s.id || s.videoId) && this._canPlayNow(s)) {
         candidates.push(i);
       }
     });
@@ -3137,7 +3184,7 @@ class ChainsawApp {
     }
     for (let step = 1; step <= len; step++) {
       const idx = (this.queueIndex - step + len) % len;
-      if (this._isPlayable(this.queue[idx])) {
+      if (this._canPlayNow(this.queue[idx])) {
         this._playIndex(idx);
         return;
       }
@@ -4981,6 +5028,13 @@ class ChainsawApp {
       if (document.visibilityState === 'hidden') this._flushSave();
     });
     window.addEventListener('pagehide', () => this._flushSave());
+
+    // Losing or getting back the connection changes which songs can play next
+    window.addEventListener('offline', () => this._planNext());
+    window.addEventListener('online', () => {
+      this._offlineUntil = 0;
+      this._planNext();
+    });
   }
 
   formatSeconds(sec) {

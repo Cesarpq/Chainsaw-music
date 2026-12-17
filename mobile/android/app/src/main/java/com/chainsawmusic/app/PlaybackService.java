@@ -76,7 +76,7 @@ public class PlaybackService extends MediaLibraryService {
         void onAdvanced(String nextId, int loadId);
         void onCommand(String command);
         /** A song of the car's queue started: the page shows it and counts it. */
-        void onCarTrack(String songJson, int loadId);
+        void onCarTrack(String songJson, int loadId, boolean takeover);
     }
 
     private static volatile PlaybackService instance;
@@ -126,6 +126,8 @@ public class PlaybackService extends MediaLibraryService {
     // "next" from the notification, or a song ends with nothing prepared, the service
     // plays them by itself as its own queue (as for Android Auto) and the page shows them.
     private List<JSONObject> upcoming = Collections.emptyList();
+    /** The service's own queue holds the page's upcoming songs (not a queue chosen in the car). */
+    private boolean carTakeover;
     private boolean commandAnswered = true;
     private static final long PAGE_ANSWER_MS = 3000;
     private static final long ENDED_TAKEOVER_MS = 6000;
@@ -535,6 +537,7 @@ public class PlaybackService extends MediaLibraryService {
         decks[active].stop();
         decks[active].clearMediaItems();
         carSongs = songs;
+        carTakeover = false;
         carLoading = true;
         loadCarSong(index, Math.max(0, startMs), 0);
     }
@@ -693,8 +696,21 @@ public class PlaybackService extends MediaLibraryService {
         finishFade();
         clearNext();
         carSongs = songs;
+        carTakeover = true;
         carLoading = true;
         loadCarSong(0, 0, 0);
+    }
+
+    /**
+     * The page is running again and found the song in its own queue: it takes playback
+     * back (its queue goes on after this song) instead of the service's short list.
+     * Only for the song playing now; older reports are ignored.
+     */
+    boolean adoptTakeover(int id) {
+        if (carSongs == null || !carTakeover || id != loadId) return false;
+        leaveCarQueue();
+        clearNext();
+        return true;
     }
 
     // ── Audio focus ────────────────────────────────────────────────
@@ -1002,7 +1018,7 @@ public class PlaybackService extends MediaLibraryService {
         Events e = events;
         List<JSONObject> songs = carSongs;
         if (e == null || songs == null || carIndex < 0 || carIndex >= songs.size()) return;
-        e.onCarTrack(songs.get(carIndex).toString(), loadId);
+        e.onCarTrack(songs.get(carIndex).toString(), loadId, carTakeover);
     }
 
     /** Next / previous pressed in the app while the car's queue plays. */

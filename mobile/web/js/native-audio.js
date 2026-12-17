@@ -160,9 +160,25 @@ class AudioEngine {
 
   // A song of the Android Auto queue started: shown and counted, but the service decides
   // what follows (errors and the end of the list are handled there, not by the page)
-  _onCarTrack(e) {
+  async _onCarTrack(e) {
     if (!e.song || typeof e.song !== 'object') return;
     const track = e.song;
+    // The service went on by itself with the page's own next songs (the page was frozen in
+    // the background): when the song is in the page's queue, the page takes playback back
+    // and its queue (the playlist) continues as usual
+    if (e.takeover && this.canAdopt && this.canAdopt(track)) {
+      const res = await this._native('playerAdoptTakeover', { loadId: e.loadId }).catch(() => null);
+      if (!res || !res.adopted) return; // an older song: the latest report takes over
+      this._external = false;
+      this._loadId = e.loadId;
+      this._endedFor = -1;
+      this._errorFor = -1;
+      this._prepared = null;
+      this._adopt({ track, url: track.path || track.filePath || 'adopted' });
+      if (this.onAdoptedTrack) this.onAdoptedTrack(track);
+      this._setPlaying(true);
+      return;
+    }
     this._external = true;
     this._loadId = e.loadId;
     this._endedFor = -1;

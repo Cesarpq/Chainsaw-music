@@ -9,6 +9,7 @@ import android.webkit.MimeTypeMap;
 import android.webkit.WebResourceRequest;
 import android.webkit.WebResourceResponse;
 import android.webkit.WebView;
+import androidx.annotation.Nullable;
 import com.getcapacitor.Bridge;
 import com.getcapacitor.BridgeWebViewClient;
 import java.io.ByteArrayInputStream;
@@ -181,8 +182,84 @@ public class ChainsawWebViewClient extends BridgeWebViewClient {
     }
 
     // ── Cover cache ────────────────────────────────────────────────
+    /**
+     * Kept with the app's files, not in its cache folder, which Android may empty when
+     * storage runs low: the covers of downloaded songs must stay for offline listening.
+     * The size limit still applies (trimCoverCache). Covers from older versions move here.
+     */
     static File coverCacheDir(Context context) {
-        return new File(context.getCacheDir(), "cover-cache");
+        File dir = new File(context.getFilesDir(), "cover-cache");
+        File old = new File(context.getCacheDir(), "cover-cache");
+        if (!dir.exists() && old.isDirectory() && !old.renameTo(dir)) dir.mkdirs();
+        return dir;
+    }
+
+    /**
+     * The same picture at any size: the app asks for covers at the size they are shown
+     * (=w226, =w544, =w1080…), so without internet a cover saved at another size is used.
+     * YouTube video thumbnails (hqdefault, mqdefault…) of one video count as one picture.
+     */
+    @Nullable
+    static String coverBaseKey(String target) {
+        Uri uri = Uri.parse(target);
+        String host = uri.getHost() == null ? "" : uri.getHost();
+        String path = uri.getPath() == null ? "" : uri.getPath();
+        if (host.endsWith("ytimg.com")) {
+            String[] parts = path.split("/");
+            return parts.length >= 3 ? "ytimg:" + parts[2] : null;
+        }
+        // googleusercontent / ggpht: the size follows "=" (…/abc=w544-h544-l90-rj)
+        int eq = path.indexOf('=');
+        return "guc:" + (eq >= 0 ? path.substring(0, eq) : path);
+    }
+
+    /** The saved copy of a cover (at this size or any other), or null. */
+    @Nullable
+    static byte[] cachedCover(Context context, String target) {
+        String key = coverBaseKey(target);
+        File dir = coverCacheDir(context);
+        File[] candidates = { new File(dir, sha1(target)), key == null ? null : new File(dir, sha1("base|" + key)) };
+        for (File f : candidates) {
+            if (f == null || !f.isFile()) continue;
+            try (InputStream in = new FileInputStream(f)) {
+                return readAll(in, COVER_MAX_BYTES);
+            } catch (IOException ignored) {}
+        }
+        return null;
+    }
+
+    private File aliasFile(String target) {
+        String key = coverBaseKey(target);
+        return key == null ? null : new File(coverCacheDir(context), sha1("base|" + key));
+    }
+
+    /** Is there a connection that reaches the internet? Without one, covers fail at once. */
+    private boolean online() {
+        try {
+            android.net.ConnectivityManager cm = (android.net.ConnectivityManager) context.getSystemService(Context.CONNECTIVITY_SERVICE);
+            if (cm == null) return true;
+            if (android.os.Build.VERSION.SDK_INT >= android.os.Build.VERSION_CODES.M) {
+                android.net.NetworkCapabilities caps = cm.getNetworkCapabilities(cm.getActiveNetwork());
+                return caps != null && caps.hasCapability(android.net.NetworkCapabilities.NET_CAPABILITY_INTERNET)
+                    && caps.hasCapability(android.net.NetworkCapabilities.NET_CAPABILITY_VALIDATED);
+            }
+            android.net.NetworkInfo info = cm.getActiveNetworkInfo();
+            return info != null && info.isConnected();
+        } catch (RuntimeException e) {
+            return true;
+        }
+    }
+
+    private WebResourceResponse cachedAlias(String target) {
+        File alias = aliasFile(target);
+        if (alias == null || !alias.isFile()) return text(504, "Sin conexión");
+        try {
+            byte[] cached = readAll(new FileInputStream(alias), COVER_MAX_BYTES);
+            alias.setLastModified(System.currentTimeMillis());
+            return image(cached);
+        } catch (IOException e) {
+            return text(504, "Sin conexión");
+        }
     }
 
     private WebResourceResponse serveCover(String target) {
@@ -196,26 +273,40 @@ public class ChainsawWebViewClient extends BridgeWebViewClient {
             try {
                 byte[] cached = readAll(new FileInputStream(file), COVER_MAX_BYTES);
                 file.setLastModified(System.currentTimeMillis()); // recently used: kept when trimming
+                // Covers saved before the size-free copies existed get theirs now
+                File alias = aliasFile(target);
+                if (alias != null && !alias.isFile()) writeAtomically(coverCacheDir(context), alias, cached);
                 return image(cached);
             } catch (IOException e) {
                 // Unreadable: download again
             }
         }
+        if (!online()) return cachedAlias(target);
         try {
             byte[] data = downloadCover(target);
-            if (data == null) return text(502, "Error");
+            if (data == null) return cachedAlias(target);
             if (imageType(data) != null) {
                 File dir = coverCacheDir(context);
                 dir.mkdirs();
-                File tmp = new File(dir, file.getName() + ".tmp");
-                try (java.io.FileOutputStream out = new java.io.FileOutputStream(tmp)) {
-                    out.write(data);
-                }
-                if (!tmp.renameTo(file)) tmp.delete();
+                writeAtomically(dir, file, data);
+                // Also kept under the picture's size-free name (see coverBaseKey)
+                File alias = aliasFile(target);
+                if (alias != null) writeAtomically(dir, alias, data);
             }
             return image(data);
         } catch (IOException e) {
-            return text(504, "Sin conexión");
+            return cachedAlias(target);
+        }
+    }
+
+    private static void writeAtomically(File dir, File target, byte[] data) throws IOException {
+        File tmp = new File(dir, target.getName() + ".tmp");
+        try (java.io.FileOutputStream out = new java.io.FileOutputStream(tmp)) {
+            out.write(data);
+        }
+        if (!tmp.renameTo(target)) {
+            target.delete();
+            if (!tmp.renameTo(target)) tmp.delete();
         }
     }
 

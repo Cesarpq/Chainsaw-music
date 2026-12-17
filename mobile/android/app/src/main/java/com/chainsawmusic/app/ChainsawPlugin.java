@@ -164,11 +164,12 @@ public class ChainsawPlugin extends Plugin {
         }
 
         @Override
-        public void onCarTrack(String songJson, int loadId) {
+        public void onCarTrack(String songJson, int loadId, boolean takeover) {
             try {
                 JSObject data = new JSObject();
                 data.put("song", new JSObject(songJson));
                 data.put("loadId", loadId);
+                data.put("takeover", takeover);
                 notifyListeners("playerCarTrack", data);
             } catch (Exception e) {
                 Log.w(TAG, "Bad car song", e);
@@ -258,12 +259,17 @@ public class ChainsawPlugin extends Plugin {
             .setArtist(call.getString("artist", ""))
             .setAlbumTitle(call.getString("album", ""));
         String artwork = call.getString("artwork");
-        if (artwork != null && artwork.startsWith("https://")) {
+        byte[] picture = null;
+        if (!"https".equals(uri.getScheme())) {
+            // Downloaded and local songs play without internet, and so does their cover:
+            // the one inside the file, else the saved copy of the web cover
+            picture = embeddedArtwork(uri);
+            if (picture == null && artwork != null) picture = ChainsawWebViewClient.cachedCover(getContext(), artwork);
+        }
+        if (picture != null) {
+            meta.setArtworkData(picture, MediaMetadata.PICTURE_TYPE_FRONT_COVER);
+        } else if (artwork != null && artwork.startsWith("https://")) {
             meta.setArtworkUri(Uri.parse(artwork));
-        } else if (!"https".equals(uri.getScheme())) {
-            // Local songs: the cover inside the file (the page only sends web covers)
-            byte[] picture = embeddedArtwork(uri);
-            if (picture != null) meta.setArtworkData(picture, MediaMetadata.PICTURE_TYPE_FRONT_COVER);
         }
         return new MediaItem.Builder().setUri(uri).setMediaMetadata(meta.build()).build();
     }
@@ -354,6 +360,17 @@ public class ChainsawPlugin extends Plugin {
             if (song != null) songs.add(song);
         }
         withService(call, service -> service.setUpcoming(songs));
+    }
+
+    /** The page takes back the songs the service played by itself (see adoptTakeover). */
+    @PluginMethod
+    public void playerAdoptTakeover(PluginCall call) {
+        int id = call.getInt("loadId", -1);
+        withService(null, service -> {
+            JSObject ret = new JSObject();
+            ret.put("adopted", service.adoptTakeover(id));
+            call.resolve(ret);
+        });
     }
 
     /** The page got a playerCommand (it is running). */

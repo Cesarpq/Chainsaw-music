@@ -231,6 +231,29 @@ function coverFileFor(url) {
   return path.join(coverCacheDir(), crypto.createHash('sha1').update(url).digest('hex'));
 }
 
+// The same picture at any size (=w120, =w544…; hqdefault / mqdefault of one video):
+// without internet a cover saved at another size is shown instead of nothing
+function coverAliasFor(url) {
+  let key = null;
+  if (/(^|\.)ytimg\.com$/.test(url.hostname)) {
+    const id = url.pathname.split('/')[2];
+    if (id) key = `ytimg:${id}`;
+  } else {
+    key = `guc:${url.pathname.split('=')[0]}`;
+  }
+  return key ? path.join(coverCacheDir(), crypto.createHash('sha1').update(`base|${key}`).digest('hex')) : null;
+}
+
+async function cachedCoverAlias(url) {
+  const alias = coverAliasFor(url);
+  try {
+    const cached = await fs.promises.readFile(alias);
+    return new Response(cached, { headers: { ...CORS_HEADERS, 'Content-Type': imageType(cached) || 'image/jpeg' } });
+  } catch (e) {
+    return new Response('Sin conexión', { status: 504, headers: CORS_HEADERS });
+  }
+}
+
 const COVER_TIMEOUT_MS = 15000;
 
 // Reads a response body, giving up (null) as soon as it passes maxBytes
@@ -273,23 +296,29 @@ async function serveCover(target) {
     const cached = await fs.promises.readFile(file);
     const now = new Date();
     fs.promises.utimes(file, now, now).catch(() => {}); // recently used: kept when the cache is trimmed
+    // Covers saved before the size-free copies existed get theirs now
+    const alias = coverAliasFor(url);
+    if (alias) fs.promises.access(alias).catch(() => fs.promises.writeFile(alias, cached)).catch(() => {});
     return new Response(cached, { headers: { ...CORS_HEADERS, 'Content-Type': imageType(cached) || 'image/jpeg' } });
   } catch (e) {
     // Not cached yet
   }
 
+  if (!net.isOnline()) return cachedCoverAlias(url);
   try {
     const res = await net.fetch(url.href, { signal: AbortSignal.timeout(COVER_TIMEOUT_MS) });
-    if (!res.ok) return new Response(null, { status: res.status, headers: CORS_HEADERS });
+    if (!res.ok) return cachedCoverAlias(url);
     const buf = await readLimited(res, COVER_MAX_BYTES);
     if (!buf) return new Response('Imagen demasiado grande', { status: 502, headers: CORS_HEADERS });
     if (imageType(buf)) {
       await fs.promises.mkdir(coverCacheDir(), { recursive: true });
       await fs.promises.writeFile(file, buf).catch(() => {});
+      const alias = coverAliasFor(url);
+      if (alias) await fs.promises.writeFile(alias, buf).catch(() => {});
     }
     return new Response(buf, { headers: { ...CORS_HEADERS, 'Content-Type': res.headers.get('content-type') || 'image/jpeg' } });
   } catch (e) {
-    return new Response('Sin conexión', { status: 504, headers: CORS_HEADERS });
+    return cachedCoverAlias(url);
   }
 }
 
