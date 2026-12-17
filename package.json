@@ -1,6 +1,6 @@
 {
   "name": "chainsaw-music",
-  "version": "1.0.2",
+  "version": "1.0.3",
   "description": "Chainsaw Music - Reproductor de música personal y streaming ultra-optimizado sin anuncios",
   "main": "main.js",
   "scripts": {

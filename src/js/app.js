@@ -1881,6 +1881,7 @@ class ChainsawApp {
     }
     if (this.activeView === 'favorites') return { kind: 'view', id: 'favorites', title: 'Favoritos' };
     if (this.activeView === 'downloads') return { kind: 'view', id: 'downloads', title: 'Descargas' };
+    if (this.activeView === 'local') return { kind: 'view', id: 'local', title: 'Música local' };
     return null;
   }
 
@@ -2424,7 +2425,11 @@ class ChainsawApp {
       const drawer = document.getElementById('queueDrawer');
       if (drawer && !drawer.classList.contains('open')) document.getElementById('btnQueueToggle')?.click();
     });
-    text.appendChild(line);
+    // On the phone it is a card of its own under the song (a whole row of the full player)
+    const host = document.documentElement.classList.contains('is-android')
+      ? text.closest('.player-track-info') || text
+      : text;
+    host.appendChild(line);
     return line;
   }
 
@@ -3181,7 +3186,22 @@ class ChainsawApp {
   // Index the queue should advance to automatically, or null when playback should stop
   _autoNextIndex() {
     if (this.repeatMode === 'one') return null;
-    return this._nextIndex(this.repeatMode === 'all');
+    return this._nextIndex(this._wrapsAtEnd());
+  }
+
+  // The queue was started from a list (a playlist, an album, Favoritos, Descargas,
+  // the phone's music…), not from a single song (search, home, a link)
+  _queueFromList() {
+    const current = this.queue[this.queueIndex];
+    const id = current && (current.id || current.videoId);
+    return !!(id && this._queueContext.get(id));
+  }
+
+  // At the end of the queue: start it over (repeat all, or a list with autoplay on: the
+  // list plays again instead of unrelated suggestions), or stop / add suggestions
+  _wrapsAtEnd() {
+    if (this.repeatMode === 'all') return true;
+    return this.repeatMode === 'none' && this.userData.settings?.autoplay !== false && this._queueFromList();
   }
 
   // Next playable index. `wrap` allows starting over once the end (or every
@@ -3252,7 +3272,7 @@ class ChainsawApp {
       const len = this.queue.length;
       for (let step = 1; step < len && order.length < limit; step++) {
         const i = first + step;
-        if (i >= len && this.repeatMode !== 'all') break;
+        if (i >= len && !this._wrapsAtEnd()) break;
         if (i % len === this.queueIndex) break;
         order.push(i % len);
       }
@@ -3476,8 +3496,10 @@ class ChainsawApp {
   // ════════════════════════════════════════════════════════════════
   //  Autoplay and song radio
   // ════════════════════════════════════════════════════════════════
+  // Similar songs at the end of the queue: only after a single song (a search result,
+  // a song on the home screen). A list starts over instead (see _wrapsAtEnd).
   _autoplayEnabled() {
-    return this.userData.settings.autoplay !== false && this.repeatMode !== 'one';
+    return this.userData.settings.autoplay !== false && this.repeatMode !== 'one' && !this._queueFromList();
   }
 
   // Appends songs similar to the seed (by default the current song, or the last
