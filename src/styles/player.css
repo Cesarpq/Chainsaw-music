@@ -557,3 +557,41 @@
   color: var(--text-main);
   text-decoration: underline;
 }
+
+/* ── What comes next ───────────────────────────────────────────── */
+/* "Siguiente: …" under the song in the player bar (tap: the queue) */
+.player-upnext {
+  display: block;
+  max-width: 100%;
+  margin-top: 1px;
+  padding: 0;
+  border: none;
+  background: none;
+  font: inherit;
+  font-size: 11px;
+  color: var(--text-muted);
+  text-align: left;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  cursor: pointer;
+}
+.player-upnext[hidden] { display: none; }
+.player-upnext em { font-style: normal; color: var(--accent-light); font-weight: 600; }
+.player-upnext b { font-weight: 600; color: var(--text-dim); }
+.player-upnext:hover b { text-decoration: underline; }
+.queue-next-badge {
+  display: inline-block;
+  margin-right: 6px;
+  padding: 1px 6px;
+  border-radius: 999px;
+  background: var(--accent);
+  color: #fff;
+  font-size: 9.5px;
+  font-weight: 700;
+  letter-spacing: 0.03em;
+  text-transform: uppercase;
+  vertical-align: 1px;
+}
+.queue-item.next { background: rgba(255, 255, 255, 0.07); }
+.queue-item.dim { opacity: 0.55; }

@@ -1855,6 +1855,7 @@ class ChainsawApp {
   playQueue(list, startIndex = 0, ctx) {
     if (!list || list.length === 0) return;
     this.queue = [...list];
+    this._shuffleOrder = [];
     this._queueContext.clear();
     this._tagContext(list, ctx === undefined ? this._listContext() : ctx);
     this._shufflePlayed.clear();
@@ -1932,6 +1933,9 @@ class ChainsawApp {
 
   async playSong(song) {
     if (!song) return;
+    // A new song: what was planned after the old one no longer applies (the queue and
+    // "Siguiente" show what follows this one until _planNext runs)
+    this._nextPlan = null;
 
     clearTimeout(this._skipTimer);
     this._skipTimer = null;
@@ -2285,7 +2289,13 @@ class ChainsawApp {
 
     btnQueueToggle?.addEventListener('click', () => {
       queueDrawer.classList.toggle('open');
-      btnQueueToggle.classList.toggle('active', queueDrawer.classList.contains('open'));
+      const open = queueDrawer.classList.contains('open');
+      btnQueueToggle.classList.toggle('active', open);
+      if (open) {
+        // Opens on the song playing now, with what comes next right below it
+        this._renderQueueList();
+        queueDrawer.querySelector('.queue-item.current')?.scrollIntoView({ block: 'start' });
+      }
     });
 
     btnCloseQueue?.addEventListener('click', () => {
@@ -2397,6 +2407,27 @@ class ChainsawApp {
     document.getElementById('btnNowPlayingFullscreen')?.addEventListener('click', () => this.toggleNowPlayingFullscreen());
   }
 
+  // The "Siguiente" line, made once under the title and artist of the player
+  _upNextLine() {
+    let line = document.getElementById('playerUpNext');
+    if (line) return line;
+    const text = document.querySelector('.player-bar .player-text');
+    if (!text) return null;
+    line = document.createElement('button');
+    line.type = 'button';
+    line.id = 'playerUpNext';
+    line.className = 'player-upnext';
+    line.hidden = true;
+    line.innerHTML = '<em>Siguiente:</em> <b></b> <span></span>';
+    line.addEventListener('click', (e) => {
+      e.stopPropagation();
+      const drawer = document.getElementById('queueDrawer');
+      if (drawer && !drawer.classList.contains('open')) document.getElementById('btnQueueToggle')?.click();
+    });
+    text.appendChild(line);
+    return line;
+  }
+
   async toggleNowPlayingFullscreen(enabled = !this._npFullscreen) {
     if (enabled) this.toggleLyrics(true);
     this._npFullscreen = await window.chainsawAPI.toggleFullscreen(enabled);
@@ -2404,10 +2435,22 @@ class ChainsawApp {
   }
 
   _renderUpNext() {
-    const box = document.getElementById('npUpNext');
-    if (!box) return;
     const idx = this._plannedIndex();
     const next = idx !== undefined && idx !== null ? this.queue[idx] : null;
+    // "Siguiente: …" under the song in the player bar and the phone's full player
+    const line = this._upNextLine();
+    if (line) {
+      line.hidden = !next;
+      if (next) {
+        line.querySelector('b').textContent = next.title || 'Canción';
+        line.querySelector('span').textContent = this.cleanArtistName(next.artist, next.title);
+        line.title = `Siguiente: ${next.title || ''} · toca para ver lo que viene`;
+      }
+    }
+    // The open queue follows the new plan (e.g. after shuffle or a song added)
+    if (document.getElementById('queueDrawer')?.classList.contains('open')) this._renderQueueList();
+    const box = document.getElementById('npUpNext');
+    if (!box) return;
     box.style.display = next ? '' : 'none';
     if (!next) return;
     document.getElementById('npUpNextCover').src = next.cover || next.thumbnail || 'assets/default-cover.svg';
@@ -3058,27 +3101,9 @@ class ChainsawApp {
       // Repeat one with nothing else planned: the same song again
       return this.repeatMode === 'one' && current ? Array(10).fill(this._withDownload(current)) : [];
     }
-    const order = [firstIdx];
-    const len = this.queue.length;
-    if (this.isShuffle) {
-      const rest = [];
-      this.queue.forEach((s, i) => {
-        if (i !== firstIdx && i !== this.queueIndex && !this._shufflePlayed.has(s.id || s.videoId)) rest.push(i);
-      });
-      for (let i = rest.length - 1; i > 0; i--) {
-        const j = Math.floor(Math.random() * (i + 1));
-        [rest[i], rest[j]] = [rest[j], rest[i]];
-      }
-      order.push(...rest);
-    } else {
-      for (let step = 1; step < len; step++) {
-        const i = firstIdx + step;
-        if (i >= len && this.repeatMode !== 'all') break;
-        if (i % len === this.queueIndex && this.repeatMode !== 'all') break;
-        order.push(i % len);
-      }
-    }
-    return order.map(i => this.queue[i]).filter(s => s && this._canPlayNow(s)).slice(0, 30).map(s => this._withDownload(s));
+    const order = this._upcomingIndices(30);
+    if (order[0] !== firstIdx) order.unshift(firstIdx);
+    return order.slice(0, 30).map(i => this.queue[i]).filter(s => s && this._canPlayNow(s)).map(s => this._withDownload(s));
   }
 
   // Current queue position of the planned next song: null means "stop here",
@@ -3115,6 +3140,7 @@ class ChainsawApp {
 
   _setShuffle(on, { quiet = false } = {}) {
     this.isShuffle = !!on;
+    this._shuffleOrder = [];
     const btn = document.getElementById('btnShuffle');
     if (btn) {
       btn.classList.toggle('active', this.isShuffle);
@@ -3168,6 +3194,7 @@ class ChainsawApp {
       const pick = this._randomUnplayedIndex();
       if (pick !== null || !wrap) return pick;
       this._shufflePlayed.clear();
+      this._shuffleOrder = []; // every song played: a new order for the next round
       return this._randomUnplayedIndex() ?? (this._canPlayNow(this.queue[this.queueIndex]) ? this.queueIndex : null);
     }
 
@@ -3180,15 +3207,57 @@ class ChainsawApp {
     return null;
   }
 
-  _randomUnplayedIndex() {
-    const candidates = [];
+  // In shuffle the order is decided ahead (song ids in _shuffleOrder) instead of song by
+  // song, so the queue can show exactly which songs come next. Songs added later go in
+  // at random places after the ones already announced ("play next" goes first).
+  _shuffleSequence() {
+    const indexOf = new Map();
     this.queue.forEach((s, i) => {
-      if (i !== this.queueIndex && !this._shufflePlayed.has(s.id || s.videoId) && this._canPlayNow(s)) {
-        candidates.push(i);
-      }
+      const id = s && (s.id || s.videoId);
+      if (id && !indexOf.has(id)) indexOf.set(id, i);
     });
-    if (candidates.length === 0) return null;
-    return candidates[Math.floor(Math.random() * candidates.length)];
+    const current = this.queue[this.queueIndex];
+    const currentId = current && (current.id || current.videoId);
+    const waiting = (id) => indexOf.has(id) && id !== currentId && !this._shufflePlayed.has(id);
+    const order = (this._shuffleOrder || []).filter(waiting);
+    const known = new Set(order);
+    const added = [...indexOf.keys()].filter(id => waiting(id) && !known.has(id));
+    for (let i = added.length - 1; i > 0; i--) {
+      const j = Math.floor(Math.random() * (i + 1));
+      [added[i], added[j]] = [added[j], added[i]];
+    }
+    added.forEach((id) => {
+      // After the first few announced songs, so what the queue shows stays true
+      const from = Math.min(order.length, 5);
+      order.splice(from + Math.floor(Math.random() * (order.length - from + 1)), 0, id);
+    });
+    this._shuffleOrder = order;
+    return order.map(id => indexOf.get(id));
+  }
+
+  _randomUnplayedIndex() {
+    return this._shuffleSequence().find(i => this._canPlayNow(this.queue[i])) ?? null;
+  }
+
+  // Queue positions in the order they will play after the current song, starting with
+  // the planned next one (shuffle and repeat included)
+  _upcomingIndices(limit = 500) {
+    const planned = this._plannedIndex();
+    const first = planned !== undefined ? planned : this._autoNextIndex();
+    if (first === null || first === undefined) return [];
+    const order = [first];
+    if (this.isShuffle) {
+      this._shuffleSequence().forEach((i) => { if (i !== first) order.push(i); });
+    } else {
+      const len = this.queue.length;
+      for (let step = 1; step < len && order.length < limit; step++) {
+        const i = first + step;
+        if (i >= len && this.repeatMode !== 'all') break;
+        if (i % len === this.queueIndex) break;
+        order.push(i % len);
+      }
+    }
+    return order.filter(i => this._canPlayNow(this.queue[i])).slice(0, limit);
   }
 
   togglePlayback() {
@@ -3268,25 +3337,39 @@ class ChainsawApp {
       return;
     }
 
-    // Autoplay suggestions after the current song get their own heading
-    const firstSuggestion = this.queue.findIndex((s, i) => i > this.queueIndex && this._radioItems.has(s));
-
-    list.innerHTML = this.queue.map((song, idx) => {
-      const isCurrent = idx === this.queueIndex;
+    // The order they will really play in: the song playing now, what comes next (in
+    // shuffle, the order decided ahead) and the rest. Tapping a song plays it at once,
+    // skipping the ones before it. Dragging reorders (not in shuffle, where the list is
+    // not the queue's order).
+    const upcoming = this._upcomingIndices();
+    const shown = new Set([this.queueIndex, ...upcoming]);
+    const rest = this.queue.map((s, i) => i).filter(i => !shown.has(i));
+    const draggable = !this.isShuffle;
+    const item = (idx, { isCurrent = false, isNext = false, dim = false } = {}) => {
+      const song = this.queue[idx];
+      if (!song) return '';
       const coverUrl = song.cover || song.thumbnail || 'assets/default-cover.svg';
       const cleanArtist = this.cleanArtistName(song.artist, song.title);
+      const radio = this._radioItems.has(song);
       return `
-        ${idx === firstSuggestion ? '<div class="queue-separator">Reproducción automática · canciones parecidas</div>' : ''}
-        <div class="queue-item ${isCurrent ? 'current' : ''}" data-index="${idx}" draggable="true" title="Arrastra para reordenar" style="${isCurrent ? 'border-left: 3px solid var(--accent); background: rgba(99, 102, 241, 0.15);' : ''}">
+        <div class="queue-item ${isCurrent ? 'current' : ''}${isNext ? ' next' : ''}${dim ? ' dim' : ''}" data-index="${idx}" draggable="${draggable}" title="${isCurrent ? 'Sonando ahora' : 'Tocar para escucharla ya'}${draggable ? ' · arrastra para reordenar' : ''}" style="${isCurrent ? 'border-left: 3px solid var(--accent); background: rgba(99, 102, 241, 0.15);' : ''}">
           <img class="queue-item-thumb" src="${this.escapeHTML(coverUrl)}" alt="Thumb">
           <div class="queue-item-info">
-            <div class="queue-item-title">${this.escapeHTML(song.title)}</div>
-            <div class="queue-item-artist">${this.escapeHTML(cleanArtist)}</div>
+            <div class="queue-item-title">${isNext ? '<span class="queue-next-badge">Siguiente</span>' : ''}${this.escapeHTML(song.title)}</div>
+            <div class="queue-item-artist">${this.escapeHTML(cleanArtist)}${radio ? ' · parecida' : ''}</div>
           </div>
           ${isCurrent ? '' : '<button class="queue-item-remove" data-remove title="Quitar de la cola">✕</button>'}
-        </div>
-      `;
-    }).join('');
+        </div>`;
+    };
+    const heading = (text) => `<div class="queue-separator">${text}</div>`;
+    list.innerHTML = [
+      this.queueIndex >= 0 && this.queue[this.queueIndex] ? heading('Sonando ahora') + item(this.queueIndex, { isCurrent: true }) : '',
+      upcoming.length
+        ? heading(`A continuación · ${upcoming.length} ${upcoming.length === 1 ? 'canción' : 'canciones'}${this.isShuffle ? ' (aleatorio)' : ''}`)
+          + upcoming.map((idx, n) => item(idx, { isNext: n === 0 })).join('')
+        : heading(this._autoplayEnabled() && !this._isOffline() ? 'A continuación · canciones parecidas al terminar' : 'No hay más canciones después de esta'),
+      rest.length ? heading(this.isShuffle ? 'Ya sonaron' : 'Anteriores') + rest.map(idx => item(idx, { dim: true })).join('') : ''
+    ].join('');
 
     list.querySelectorAll('.queue-item').forEach(item => {
       const idx = parseInt(item.getAttribute('data-index'), 10);
@@ -3349,6 +3432,9 @@ class ChainsawApp {
       return;
     }
     if (this._placeInQueue(song, this.queueIndex + 1)) {
+      const id = song.id || song.videoId;
+      this._shuffleOrder = [id, ...(this._shuffleOrder || []).filter(x => x !== id)];
+      this._planNext();
       this._showToast(`"${song.title}" sonará a continuación`);
     }
   }
