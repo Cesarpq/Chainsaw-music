@@ -1242,7 +1242,7 @@ class ChainsawApp {
       const isDownloaded = dlIds.has(id);
       const isDownloading = this.downloadingIds.has(id);
       const isPlaying = playingId !== null && playingId === id;
-      const coverUrl = song.cover || song.thumbnail || 'assets/default-cover.svg';
+      const coverUrl = this._coverOf(song);
       const cleanArtist = this.cleanArtistName(song.artist, song.title);
       const durationStr = song.durationStr || (song.duration ? this.formatSeconds(song.duration) : '');
       const isUnavailable = !this._isPlayable(song);
@@ -2064,6 +2064,24 @@ class ChainsawApp {
     }, true);
   }
 
+  // The cover to show for a song. A downloaded or local file without a web cover (found
+  // in the downloads folder with no record) shows the picture inside the file.
+  _coverOf(song) {
+    if (!song) return 'assets/default-cover.svg';
+    const url = song.cover || song.thumbnail;
+    if (url) return url;
+    const id = song.id || song.videoId;
+    const record = (this.userData.downloads || []).find(d => (d.id || d.videoId) === id);
+    const file = (record && (record.path || record.filePath)) || (song.isLocal && (song.path || song.filePath));
+    if (file && !String(file).startsWith('content://')) {
+      if (record && (record.cover || record.thumbnail)) return record.cover || record.thumbnail;
+      return window.chainsawAPI?.mediaUrl
+        ? window.chainsawAPI.mediaUrl('local-cover', file)
+        : `chainsaw-media://local-cover/?p=${encodeURIComponent(file)}`;
+    }
+    return 'assets/default-cover.svg';
+  }
+
   // The song an image on screen shows: a list row, a queue entry or the player
   _songForImage(img) {
     const row = img.closest('.song-row[data-id]');
@@ -2169,7 +2187,7 @@ class ChainsawApp {
     const btnDownload = document.getElementById('btnPlayerDownload');
 
     const cleanArtist = this.cleanArtistName(song.artist, song.title);
-    const coverUrl = song.cover || song.thumbnail || 'assets/default-cover.svg';
+    const coverUrl = this._coverOf(song);
     const id = song.id || song.videoId;
 
     if (titleEl) titleEl.textContent = song.title || 'Chainsaw Music';
@@ -2529,7 +2547,7 @@ class ChainsawApp {
     if (!box) return;
     box.style.display = next ? '' : 'none';
     if (!next) return;
-    document.getElementById('npUpNextCover').src = next.cover || next.thumbnail || 'assets/default-cover.svg';
+    document.getElementById('npUpNextCover').src = this._coverOf(next);
     document.getElementById('npUpNextTitle').textContent = next.title || '';
     document.getElementById('npUpNextArtist').textContent = this.cleanArtistName(next.artist, next.title);
   }
@@ -3123,10 +3141,21 @@ class ChainsawApp {
       this._rememberCurrent();
       this._startListenSession(nextTrack);
       const planned = this._plannedIndex();
-      if (planned !== undefined && planned !== null) {
+      const nextId = nextTrack && (nextTrack.id || nextTrack.videoId);
+      const current = this.queue[this.queueIndex];
+      if (current && nextId && (current.id || current.videoId) === nextId) {
+        // The page already moved to this song (it was asked for it a moment before)
+      } else if (planned !== undefined && planned !== null) {
         this.queueIndex = planned;
       } else if (this.queue.length > 0) {
-        this.queueIndex = (this.queueIndex + 1) % this.queue.length;
+        // No plan (a new song was being loaded): the queue position of the song that began
+        const len = this.queue.length;
+        let found = -1;
+        for (let step = 1; step <= len && found < 0; step++) {
+          const i = (this.queueIndex + step) % len;
+          if ((this.queue[i].id || this.queue[i].videoId) === nextId) found = i;
+        }
+        this.queueIndex = found >= 0 ? found : (this.queueIndex + 1) % len;
       }
       this._shufflePlayed.add(nextTrack.id || nextTrack.videoId);
       this._updatePlayerMetadata(nextTrack);
@@ -3452,7 +3481,7 @@ class ChainsawApp {
     const item = (idx, { isCurrent = false, isNext = false, dim = false } = {}) => {
       const song = this.queue[idx];
       if (!song) return '';
-      const coverUrl = song.cover || song.thumbnail || 'assets/default-cover.svg';
+      const coverUrl = this._coverOf(song);
       const cleanArtist = this.cleanArtistName(song.artist, song.title);
       const radio = this._radioItems.has(song);
       return `

@@ -97,7 +97,7 @@
     const row = (idx, extra) => {
       const s = queue[idx];
       if (!s) return '';
-      const cover = s.cover || s.thumbnail || 'assets/default-cover.svg';
+      const cover = app._coverOf ? app._coverOf(s) : (s.cover || s.thumbnail || 'assets/default-cover.svg');
       const artist = app.cleanArtistName ? app.cleanArtistName(s.artist, s.title) : (s.artist || '');
       return `<button type="button" class="m-npq-row${extra ? ' ' + extra : ''}" data-index="${idx}">
           <img src="${esc(cover)}" alt="" loading="lazy">

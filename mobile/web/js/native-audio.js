@@ -272,6 +272,7 @@ class AudioEngine {
     if (!track) return;
     this._external = false; // the page drives playback again
     const playReqId = ++this._playRequestId;
+    const loadIdAtStart = this._loadId;
     this._prepareId++; // a prepare still resolving belongs to the previous song
 
     // "Next" for the song already loaded ahead: it starts at once
@@ -303,6 +304,15 @@ class AudioEngine {
     try {
       const url = await this._urlFor(track);
       if (playReqId !== this._playRequestId) return;
+      // Meanwhile the player itself moved on to this very song ("next" pressed twice in the
+      // notification: once handled here, once by the player): it is already playing, so it
+      // is not loaded again from the start
+      if (!startSeconds && this._loadId !== loadIdAtStart && this.currentTrack
+          && AudioEngine._key(this.currentTrack) === AudioEngine._key(track)) {
+        this._setLoading(false);
+        this._setPlaying(true);
+        return;
+      }
 
       const res = await this._native('playerLoad', {
         url,
