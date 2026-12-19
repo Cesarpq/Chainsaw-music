@@ -139,6 +139,14 @@ public class PlaybackService extends MediaLibraryService {
     private AudioFocusRequestCompat focusRequest;
     private boolean hasFocus;
     private boolean resumeOnFocusGain;
+    /** Lower while a notification or navigation prompt plays over the music. */
+    private float duck = 1f;
+    private static final float DUCK_LEVEL = 0.2f;
+
+    /** The volume the playing deck should have now. */
+    private float level() {
+        return volume * sleepFactor * duck;
+    }
 
     /** Increases with every song the player starts; the page ignores older states. */
     private int loadId = 0;
@@ -152,6 +160,7 @@ public class PlaybackService extends MediaLibraryService {
     private ExoPlayer fadeTo;
     private long fadeStart;
     private long fadeDuration;
+    private long fadePausedAt; // a crossfade paused for a call (see pauseKeepingFade), else 0
     private float sleepFactor = 1f;
 
     /** Runs {@code task} on the main thread once the service and its decks exist. */
@@ -282,7 +291,9 @@ public class PlaybackService extends MediaLibraryService {
                 .setUsage(C.USAGE_MEDIA)
                 .setContentType(C.AUDIO_CONTENT_TYPE_MUSIC)
                 .build())
-            .setWillPauseWhenDucked(true) // pause for videos and voice messages instead of playing quieter
+            // Notifications only lower the music for a moment; calls, voice notes and videos
+            // (which ask for the sound to themselves) pause it until they finish
+            .setWillPauseWhenDucked(false)
             .setOnAudioFocusChangeListener(this::onFocusChange, main)
             .build();
         session = new MediaLibrarySession.Builder(this, sessionPlayer(decks[active]), libraryCallback)
@@ -621,7 +632,7 @@ public class PlaybackService extends MediaLibraryService {
         String id = nextId;
         if (nextItem != null && skipToPrepared(id) >= 0) {
             ExoPlayer p = decks[active];
-            p.setVolume(volume * sleepFactor);
+            p.setVolume(level());
             p.play();
             advanced(id); // the page follows as after a song that ended
             return;
@@ -743,14 +754,21 @@ public class PlaybackService extends MediaLibraryService {
                 hasFocus = false;
                 pause();
                 break;
-            case AudioManager.AUDIOFOCUS_LOSS_TRANSIENT:
-            case AudioManager.AUDIOFOCUS_LOSS_TRANSIENT_CAN_DUCK: // a video, a call, a voice note…
+            case AudioManager.AUDIOFOCUS_LOSS_TRANSIENT: // a call, a voice note, a video…
                 if (p.getPlayWhenReady()) {
                     resumeOnFocusGain = true;
-                    pause();
+                    pauseKeepingFade();
                 }
                 break;
+            case AudioManager.AUDIOFOCUS_LOSS_TRANSIENT_CAN_DUCK: // a notification sound
+                duck = DUCK_LEVEL;
+                applyVolume();
+                break;
             case AudioManager.AUDIOFOCUS_GAIN:
+                if (duck != 1f) {
+                    duck = 1f;
+                    applyVolume();
+                }
                 if (resumeOnFocusGain) {
                     resumeOnFocusGain = false;
                     play();
@@ -782,7 +800,7 @@ public class PlaybackService extends MediaLibraryService {
         normalizers[active].newSong();
         p.setMediaItem(item, Math.max(0, startMs));
         p.prepare();
-        p.setVolume(volume * sleepFactor);
+        p.setVolume(level());
         p.setPlayWhenReady(autoplay);
         loadId++;
         notifyState();
@@ -850,7 +868,7 @@ public class PlaybackService extends MediaLibraryService {
             from.stop();
             from.clearMediaItems();
             setActiveDeck(1 - active);
-            to.setVolume(volume * sleepFactor);
+            to.setVolume(level());
             to.play();
             nextItem = null;
             nextId = null;
@@ -862,7 +880,7 @@ public class PlaybackService extends MediaLibraryService {
             nextId = null;
             loadId++;
             decks[active].seekToNextMediaItem(); // the finished song is dropped in onMediaItemTransition
-            decks[active].setVolume(volume * sleepFactor); // it may have been silenced to wake the page
+            decks[active].setVolume(level()); // it may have been silenced to wake the page
             decks[active].play();
         }
         notifyState();
@@ -870,6 +888,14 @@ public class PlaybackService extends MediaLibraryService {
     }
 
     void play() {
+        if (fadeTo != null && fadePausedAt > 0) { // a crossfade paused for a call goes on
+            fadeStart += SystemClock.elapsedRealtime() - fadePausedAt;
+            fadePausedAt = 0;
+            fadeFrom.play();
+            fadeTo.play();
+            startTicker();
+            return;
+        }
         ExoPlayer p = decks[active];
         if (p.getPlaybackState() == Player.STATE_IDLE) p.prepare(); // e.g. after a failed stream
         if (p.getPlaybackState() == Player.STATE_ENDED) p.seekTo(0);
@@ -887,7 +913,21 @@ public class PlaybackService extends MediaLibraryService {
 
     void applyVolume() {
         if (fadeTo != null) return; // the fade sets both decks
-        decks[active].setVolume(volume * sleepFactor);
+        decks[active].setVolume(level());
+    }
+
+    /**
+     * Paused for a call or a voice note. A crossfade in progress is not cut short (that
+     * would skip the end of the song): both decks pause and carry on together after.
+     */
+    private void pauseKeepingFade() {
+        if (fadeTo != null) {
+            fadeFrom.pause();
+            fadeTo.pause();
+            fadePausedAt = SystemClock.elapsedRealtime();
+            return;
+        }
+        decks[active].pause();
     }
 
     void setSleepFactor(float factor) {
@@ -978,18 +1018,20 @@ public class PlaybackService extends MediaLibraryService {
     }
 
     private void stepFade() {
+        if (fadePausedAt > 0) return;
         float t = Math.min(1f, (SystemClock.elapsedRealtime() - fadeStart) / (float) fadeDuration);
-        float v = volume * sleepFactor;
+        float v = level();
         fadeFrom.setVolume(v * (1f - t));
         fadeTo.setVolume(v * t);
         if (t >= 1f) finishFade();
     }
 
     private void finishFade() {
+        fadePausedAt = 0;
         if (fadeTo == null) return;
         fadeFrom.stop();
         fadeFrom.clearMediaItems();
-        fadeTo.setVolume(volume * sleepFactor);
+        fadeTo.setVolume(level());
         fadeFrom = null;
         fadeTo = null;
     }

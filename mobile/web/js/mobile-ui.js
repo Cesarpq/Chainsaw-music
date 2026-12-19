@@ -61,7 +61,61 @@
       tile.classList.toggle('has-cover', !!tile.style.backgroundImage);
     });
   }
-  const setPlayer = (open) => body().classList.toggle('m-player-open', open);
+  const setPlayer = (open) => {
+    body().classList.toggle('m-player-open', open);
+    if (!open) setPlayerQueue(false);
+  };
+
+  // ── What comes next, inside the full player ─────────────────────
+  // "Siguiente · Ver cola" opens the list over the player itself: the song playing now
+  // and what follows, in the order it will play. Tapping a song plays it at once.
+  function setPlayerQueue(open) {
+    body().classList.toggle('m-np-queue-open', open);
+    if (open) renderPlayerQueue();
+  }
+
+  function renderPlayerQueue() {
+    const app = window.app;
+    const player = document.querySelector('.player-bar');
+    if (!app || !player || typeof app._upcomingIndices !== 'function') return;
+    let panel = document.getElementById('mPlayerQueue');
+    if (!panel) {
+      panel = document.createElement('div');
+      panel.id = 'mPlayerQueue';
+      panel.className = 'm-np-queue';
+      panel.addEventListener('click', (e) => {
+        e.stopPropagation();
+        if (e.target.closest('.m-npq-close')) { setPlayerQueue(false); return; }
+        const row = e.target.closest('[data-index]');
+        if (row) app._playIndex(Number(row.dataset.index));
+      });
+      player.appendChild(panel);
+    }
+    const queue = app.queue || [];
+    const current = queue[app.queueIndex];
+    const upcoming = app._upcomingIndices(100);
+    const row = (idx, extra) => {
+      const s = queue[idx];
+      if (!s) return '';
+      const cover = s.cover || s.thumbnail || 'assets/default-cover.svg';
+      const artist = app.cleanArtistName ? app.cleanArtistName(s.artist, s.title) : (s.artist || '');
+      return `<button type="button" class="m-npq-row${extra ? ' ' + extra : ''}" data-index="${idx}">
+          <img src="${esc(cover)}" alt="" loading="lazy">
+          <span class="m-npq-text"><b>${esc(s.title || 'Canción')}</b><span>${esc(artist)}</span></span>
+        </button>`;
+    };
+    panel.innerHTML = `
+      <div class="m-npq-head">
+        <button type="button" class="m-icon-btn m-npq-close" aria-label="Volver al reproductor">${svg('down')}</button>
+        <h3>Cola de reproducción</h3>
+      </div>
+      <div class="m-npq-list">
+        ${current ? `<div class="m-npq-label">Sonando ahora</div>${row(app.queueIndex, 'current')}` : ''}
+        <div class="m-npq-label">${upcoming.length ? `A continuación · ${upcoming.length}${app.isShuffle ? ' (aleatorio)' : ''}` : 'No hay más canciones después de esta'}</div>
+        ${upcoming.map((idx) => row(idx)).join('')}
+        <p class="m-npq-hint">Toca una canción para escucharla ya; las de en medio se saltan.</p>
+      </div>`;
+  }
 
   function build() {
     // Menu button in the top bar
@@ -433,6 +487,7 @@
   // Called by android-bridge.js on the back button: true when it closed something
   window.chainsawMobileUI = Object.freeze({
     handleBack() {
+      if (body().classList.contains('m-np-queue-open')) { setPlayerQueue(false); return true; }
       if (body().classList.contains('m-drawer-open')) { setDrawer(false); return true; }
       if (body().classList.contains('m-player-open')) { setPlayer(false); return true; }
       return false;
@@ -443,7 +498,32 @@
     if (window.app && window.app.userDataLoaded) { buildLocal(); buildDataSaver(); }
     else setTimeout(startLocal, 300);
   };
-  const start = () => { build(); watchCovers(); watchTrack(); startLocal(); };
+  // "Siguiente" opens the queue inside the player; the list follows every change
+  function watchPlayerQueue() {
+    document.addEventListener('click', (e) => {
+      // The queue button of the full player opens it there too (the mini player's
+      // queue button keeps opening the queue screen)
+      const queueButton = e.target.closest('#btnQueueToggle') && body().classList.contains('m-player-open');
+      if (!e.target.closest('#playerUpNext') && !queueButton) return;
+      e.preventDefault();
+      e.stopImmediatePropagation();
+      if (!body().classList.contains('m-player-open')) setPlayer(true);
+      setPlayerQueue(true);
+    }, true);
+    const hook = () => {
+      const app = window.app;
+      if (!app || typeof app._renderUpNext !== 'function') { setTimeout(hook, 300); return; }
+      const original = app._renderUpNext.bind(app);
+      app._renderUpNext = (...args) => {
+        const result = original(...args);
+        if (body().classList.contains('m-np-queue-open')) renderPlayerQueue();
+        return result;
+      };
+    };
+    hook();
+  }
+
+  const start = () => { build(); watchCovers(); watchTrack(); startLocal(); watchPlayerQueue(); };
   if (document.readyState === 'loading') document.addEventListener('DOMContentLoaded', start);
   else start();
 })();

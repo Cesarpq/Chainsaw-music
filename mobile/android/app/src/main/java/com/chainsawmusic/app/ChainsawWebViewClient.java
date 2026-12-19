@@ -86,6 +86,7 @@ public class ChainsawWebViewClient extends BridgeWebViewClient {
                 }
                 if (path.equals("/_chainsaw/local")) return serveLocal(url.getQueryParameter("p"), request);
                 if (path.equals("/_chainsaw/cover")) return serveCover(url.getQueryParameter("u"));
+                if (path.equals("/_chainsaw/local-cover")) return serveLocalCover(url.getQueryParameter("p"));
             } else if ("https".equals(url.getScheme()) && COVER_HOST.matcher(host).find() && isImageRequest(request)) {
                 return serveCover(url.toString());
             }
@@ -187,6 +188,24 @@ public class ChainsawWebViewClient extends BridgeWebViewClient {
      * storage runs low: the covers of downloaded songs must stay for offline listening.
      * The size limit still applies (trimCoverCache). Covers from older versions move here.
      */
+    /** The cover inside a downloaded file (shown when its web cover cannot load). */
+    private WebResourceResponse serveLocalCover(String target) throws IOException {
+        if (target == null || target.isEmpty() || target.startsWith("content://")) return text(400, "Bad request");
+        File file = new File(target).getCanonicalFile();
+        if (!isAppFile(context, file) || MEDIA_TYPES.get(extension(file.getName())) == null) return text(403, "Forbidden");
+        if (!file.isFile()) return text(404, "Not found");
+        android.media.MediaMetadataRetriever r = new android.media.MediaMetadataRetriever();
+        try {
+            r.setDataSource(file.getPath());
+            byte[] picture = r.getEmbeddedPicture();
+            return picture == null || imageType(picture) == null ? text(404, "No cover") : image(picture);
+        } catch (RuntimeException e) {
+            return text(404, "No cover");
+        } finally {
+            try { r.release(); } catch (Exception ignored) {}
+        }
+    }
+
     static File coverCacheDir(Context context) {
         File dir = new File(context.getFilesDir(), "cover-cache");
         File old = new File(context.getCacheDir(), "cover-cache");

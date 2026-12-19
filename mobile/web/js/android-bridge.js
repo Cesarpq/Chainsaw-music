@@ -31,7 +31,7 @@
   // ── Media URLs (the desktop chainsaw-media:// protocol) ──────────
   // Served by ChainsawWebViewClient under the page's own origin. There is no 'remote'
   // route: on Android the music plays natively (native-audio.js), not in the page.
-  const MEDIA_ROUTES = { local: ['local', 'p'], cover: ['cover', 'u'] };
+  const MEDIA_ROUTES = { local: ['local', 'p'], cover: ['cover', 'u'], 'local-cover': ['local-cover', 'p'] };
   function mediaUrl(kind, value) {
     const route = MEDIA_ROUTES[kind];
     if (!route) return null;

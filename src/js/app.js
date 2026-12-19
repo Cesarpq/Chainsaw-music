@@ -168,6 +168,7 @@ class ChainsawApp {
     this._initLyrics();
     this._setupWindowControls();
     this._setupSaveFlush();
+    this._setupCoverFallback();
     this._setupNavigation();
     this._setupSearch();
     this._setupPlayerUI();
@@ -182,7 +183,15 @@ class ChainsawApp {
     this.userDataLoaded = true; // read by the Android screens (mobile-ui.js)
     // The covers of downloaded songs are saved (again) while there is internet, so they
     // show when listening offline
-    if (!this._isOffline()) setTimeout(() => this._cacheCovers(this.userData.downloads || []), 8000);
+    if (!this._isOffline()) {
+      setTimeout(() => {
+        // The downloads' covers, and the covers the lists show for those same songs
+        const downloaded = new Set((this.userData.downloads || []).map(d => d.id || d.videoId));
+        const listed = [...(this.userData.favorites || []), ...(this.userData.playlists || []).flatMap(p => p.songs || [])]
+          .filter(s => s && downloaded.has(s.id || s.videoId));
+        this._cacheCovers([...(this.userData.downloads || []), ...listed]);
+      }, 8000);
+    }
     this._renderHome();
     this._updateGreeting();
     this._setupSongMenu();
@@ -1896,9 +1905,14 @@ class ChainsawApp {
     });
   }
 
-  // Downloaded songs always play from the local file
+  // Downloaded songs always play from the local file (unless that file failed to play
+  // this session: then the song streams, see onError)
   _withDownload(song) {
     const id = song.id || song.videoId;
+    if (this._brokenDownloads?.has(id) && song.videoId) {
+      const { isLocal, isDownloaded, path, filePath, ...online } = song;
+      return { ...online, isOnline: true };
+    }
     const downloaded = this.userData.downloads?.find(d => (d.id || d.videoId) === id);
     if (downloaded && downloaded.path) {
       return { ...song, ...downloaded, isLocal: true, path: downloaded.path };
@@ -2014,6 +2028,59 @@ class ChainsawApp {
     if (timeTotal) timeTotal.textContent = this.formatSeconds(duration || 0);
   }
 
+  // A cover that does not load (no signal, a cover never saved at that address): for a
+  // downloaded song, the cover saved with the download, then the one inside the file.
+  _setupCoverFallback() {
+    document.addEventListener('error', (e) => {
+      const img = e.target;
+      if (!(img instanceof HTMLImageElement) || img.dataset.coverFallback === 'done') return;
+      const song = this._songForImage(img);
+      const id = song && (song.id || song.videoId);
+      const record = id && (this.userData.downloads || []).find(d => (d.id || d.videoId) === id);
+      const candidates = [];
+      if (record) {
+        candidates.push(record.cover, record.thumbnail);
+        const file = record.path || record.filePath;
+        if (file) {
+          candidates.push(window.chainsawAPI?.mediaUrl
+            ? window.chainsawAPI.mediaUrl('local-cover', file)
+            : `chainsaw-media://local-cover/?p=${encodeURIComponent(file)}`);
+        }
+      }
+      candidates.push('assets/default-cover.svg');
+      const tried = new Set((img.dataset.coverTried || '').split('\n').filter(Boolean));
+      tried.add(img.getAttribute('src') || '');
+      const next = candidates.find(u => typeof u === 'string' && u && !tried.has(u));
+      if (!next) {
+        img.dataset.coverFallback = 'done';
+        return;
+      }
+      tried.add(next);
+      img.dataset.coverTried = [...tried].join('\n');
+      if (next === 'assets/default-cover.svg') img.dataset.coverFallback = 'done';
+      // Handled here: the image's own onerror (which shows the default cover) waits
+      if (next !== 'assets/default-cover.svg' && record) e.stopPropagation();
+      img.setAttribute('src', next);
+    }, true);
+  }
+
+  // The song an image on screen shows: a list row, a queue entry or the player
+  _songForImage(img) {
+    const row = img.closest('.song-row[data-id]');
+    if (row) {
+      const id = row.getAttribute('data-id');
+      return { id };
+    }
+    const queued = img.closest('[data-index]');
+    if (queued && (queued.closest('#queueList') || queued.closest('#mPlayerQueue'))) {
+      return this.queue[Number(queued.getAttribute('data-index'))] || null;
+    }
+    if (img.id === 'playerCoverImg' || img.id === 'lyricsHeroCover' || img.id === 'npUpNextCover') {
+      return this.audio?.currentTrack || null;
+    }
+    return null;
+  }
+
   // Saves the covers of songs kept in the library (downloads, favorites, playlists)
   // so they also show without internet. Loading the image is enough: the main
   // process stores it on the way. Four at a time, so a big import doesn't flood.
@@ -2119,6 +2186,8 @@ class ChainsawApp {
           coverImg.src = 'assets/default-cover.svg';
         }
       };
+      delete coverImg.dataset.coverTried; // a new song: its own cover fallbacks
+      delete coverImg.dataset.coverFallback;
       coverImg.src = coverUrl;
     }
     if (lyricsHeroCover) {
@@ -2130,6 +2199,8 @@ class ChainsawApp {
           lyricsHeroCover.src = 'assets/default-cover.svg';
         }
       };
+      delete lyricsHeroCover.dataset.coverTried;
+      delete lyricsHeroCover.dataset.coverFallback;
       lyricsHeroCover.src = coverUrl;
     }
     if (lyricsHeroTitle) lyricsHeroTitle.textContent = song.title || 'Canción';
@@ -2970,6 +3041,18 @@ class ChainsawApp {
         return;
       }
 
+      // A downloaded file that does not play (missing or damaged): with internet the song
+      // streams instead of being skipped, and the list marks it as not downloaded
+      if (track && track.isLocal && track.videoId && !this._isOffline()
+          && !(this._brokenDownloads && this._brokenDownloads.has(trackId))) {
+        this._brokenDownloads = this._brokenDownloads || new Set();
+        this._brokenDownloads.add(trackId);
+        console.warn('Downloaded file failed, streaming instead:', track.path);
+        this._showToast(`El archivo descargado de "${track.title || 'esta canción'}" falló: suena online`);
+        this.playSong(track);
+        return;
+      }
+
       // An online song failing without a connection: for a minute only downloaded songs
       // are chosen, and the next one starts at once
       const offlineFailure = track && !track.isLocal && (this._isOffline() || navigator.onLine === false);
@@ -2986,12 +3069,13 @@ class ChainsawApp {
         return;
       }
 
-      // Move on after a moment, so the message can be read
-      const next = this._autoNextIndex();
-      if (next === null || next === this.queueIndex) return;
+      // Move on after a moment, so the message can be read. The next song is chosen then:
+      // the queue may change meanwhile (a song added to a playlist, another one chosen)
+      if (this._autoNextIndex() === null) return;
       this._skipTimer = setTimeout(() => {
         this._skipTimer = null;
-        this._playIndex(next, false);
+        const next = this._autoNextIndex();
+        if (next !== null && next !== this.queueIndex) this._playIndex(next, false);
       }, offlineFailure ? 300 : 1800);
     };
 
@@ -4335,6 +4419,7 @@ class ChainsawApp {
               this._saveUserData();
               this._renderPlaylistsSidebar();
               this._songStatesChanged({ rerender: this.activeView === 'playlist' && this.selectedPlaylistId === pl.id });
+              this._continueWithPlaylist(pl, id);
             }
           }
           modal.classList.remove('active');
@@ -4344,6 +4429,30 @@ class ChainsawApp {
     }
 
     modal.classList.add('active');
+  }
+
+  // A song playing on its own (from the search, the home screen…) that was just added to a
+  // playlist: what follows it is that playlist, not other search results or suggestions
+  _continueWithPlaylist(pl, id) {
+    const current = this.queue[this.queueIndex];
+    const currentId = current && (current.id || current.videoId);
+    if (!currentId || currentId !== id || this._queueContext.get(currentId)) return;
+    const songs = (pl.songs || []).slice();
+    const idx = songs.findIndex(s => (s.id || s.videoId) === id);
+    if (idx < 0) return;
+    songs[idx] = current; // the very song playing now
+    const ctx = { kind: 'playlist', id: pl.id, title: pl.name };
+    this.queue = songs;
+    this.queueIndex = idx;
+    this._shuffleOrder = [];
+    this._queueContext.clear();
+    this._tagContext(songs, ctx);
+    // Recently played shows it under the playlist too
+    const last = (this.userData.history || [])[0];
+    if (last && (last.id || last.videoId) === id) last.ctx = ctx;
+    this._planNext();
+    this._renderQueueList();
+    this._showToast(`Después seguirá la playlist "${pl.name}"`);
   }
 
   _renderPlaylistsSidebar() {
