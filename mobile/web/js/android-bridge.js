@@ -538,8 +538,12 @@
     updatePlayerState: () => {},
     // The service learns that the page got it; otherwise it moves on by itself
     onPlayerCommand: (callback) => listen('playerCommand', (d) => {
-      native('playerCommandAck').catch(() => {});
-      callback(d.command);
+      // "Next" or "previous" of a song the player already left (the page was frozen and
+      // hears it late) is dropped: the player went on by itself
+      const skip = (d.command === 'next' || d.command === 'prev') && Number.isInteger(d.loadId);
+      native('playerCommandAck', skip ? { loadId: d.loadId } : {})
+        .catch(() => null)
+        .then((r) => { if (!(skip && r && r.stale)) callback(d.command); });
     }),
     setMiniMode: async () => false,
     toggleFullscreen: (enabled) => native('setFullscreen', { enabled: !!enabled }).then((r) => !!(r && r.enabled)),

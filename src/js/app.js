@@ -3120,6 +3120,11 @@ class ChainsawApp {
       const id = track && (track.id || track.videoId);
       return !!id && this.queue.some(s => (s.id || s.videoId) === id);
     };
+    // The queue's song with that id, ready to play (its downloaded file if there is one)
+    this.audio.findQueued = (id) => {
+      const song = this.queue.find(s => (s.id || s.videoId) === id);
+      return song ? this._withDownload(song) : null;
+    };
     this.audio.onAdoptedTrack = (track) => {
       const id = track.id || track.videoId;
       const idx = this.queue.findIndex(s => (s.id || s.videoId) === id);

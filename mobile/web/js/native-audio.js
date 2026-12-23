@@ -122,10 +122,11 @@ class AudioEngine {
       // expired stream in place, so it is left as it was (as the <audio> error event does)
       if (this._errorFor === this._loadId) return;
       this._errorFor = this._loadId;
-      this._answerService();
-      media.error = { code: s.errorCode || s.error, message: s.error };
-      this._setLoading(false);
-      if (this.onError) this.onError(s.error);
+      this._answerService(s.loadId, () => {
+        media.error = { code: s.errorCode || s.error, message: s.error };
+        this._setLoading(false);
+        if (this.onError) this.onError(s.error);
+      });
       return;
     }
 
@@ -139,17 +140,27 @@ class AudioEngine {
       this._setPlaying(false); // the car's queue ended: the page doesn't continue it
     } else if (s.state === 'ended' && this._endedFor !== this._loadId) {
       this._endedFor = this._loadId;
-      this._answerService();
-      this._setPlaying(false);
-      if (this.onEnded) this.onEnded();
+      this._answerService(s.loadId, () => {
+        this._setPlaying(false);
+        if (this.onEnded) this.onEnded();
+      });
     }
   }
 
   // The native player started the prepared song by itself (song end or crossfade)
   _onNativeAdvanced(e) {
-    const prepared = this._prepared;
-    // Only a song this page prepared: the car's queue reports its songs with playerCarTrack
-    if (!prepared || prepared.key !== e.id) return;
+    // The song this page prepared, or is still preparing: the player may move on to it
+    // before the page hears that it was ready ("next" pressed right after a change).
+    // Ignoring that left the page on the old song, with nothing prepared after the new one.
+    // (The car's queue reports its songs with playerCarTrack: ids "car:N" are never found.)
+    let prepared = [this._prepared, this._preparing].find((p) => p && p.key === e.id);
+    if (!prepared && e.id && e.loadId > this._loadId && this.findQueued) {
+      const track = this.findQueued(e.id);
+      if (track) prepared = { key: e.id, track, url: track.path || track.filePath || 'adopted' };
+    }
+    if (!prepared) return;
+    this._prepareId++; // a prepare still in progress was for this very song
+    this._preparing = null;
     this._loadId = e.loadId;
     this._endedFor = -1;
     this._errorFor = -1;
@@ -193,8 +204,15 @@ class AudioEngine {
   }
 
   // The page is running and takes care of what follows (see PlaybackService.watchForPage)
-  _answerService() {
-    this._native('playerCommandAck', {}).catch(() => {});
+  // `then` runs only if that song is still the player's: after being frozen the page hears
+  // old news, and acting on it would play again songs the player already went through.
+  _answerService(loadId, then) {
+    this._native('playerCommandAck', { loadId })
+      .catch(() => null)
+      .then((r) => {
+        if ((r && r.stale) || this._loadId !== loadId || this._external) return;
+        then();
+      });
   }
 
   // The songs after the current one, so the service can go on if the page is frozen
@@ -273,6 +291,7 @@ class AudioEngine {
     this._external = false; // the page drives playback again
     const playReqId = ++this._playRequestId;
     const loadIdAtStart = this._loadId;
+    this._upcomingKey = null; // the player may be a new one: send it the list again
     this._prepareId++; // a prepare still resolving belongs to the previous song
 
     // "Next" for the song already loaded ahead: it starts at once
@@ -427,9 +446,11 @@ class AudioEngine {
     try {
       const url = await this._urlFor(track);
       if (prepareId !== this._prepareId) return;
+      this._preparing = { key, track, url };
       await this._native('playerPrepareNext', { id: key, url, ...this._metaFor(track) });
       if (prepareId !== this._prepareId) return;
       this._prepared = { key, track, url };
+      this._preparing = null;
     } catch (e) {
       // Not prepared: when the song ends, app.js plays the next one the usual way
       if (prepareId === this._prepareId) this._prepared = null;

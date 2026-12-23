@@ -130,7 +130,8 @@ public class PlaybackService extends MediaLibraryService {
     private boolean carTakeover;
     private boolean commandAnswered = true;
     private static final long PAGE_ANSWER_MS = 3000;
-    private static final long ENDED_TAKEOVER_MS = 6000;
+    // The page answers the end of a song at once when it is running, so a short wait is enough
+    private static final long ENDED_TAKEOVER_MS = 2500;
 
     // ── Audio focus ────────────────────────────────────────────────
     // Handled here instead of by ExoPlayer so that the music also pauses (not only gets
@@ -688,6 +689,15 @@ public class PlaybackService extends MediaLibraryService {
     }
 
     /**
+     * Is what the page is about to react to (the end of song {@code id}, a "next" pressed
+     * during it) already over? A page that was frozen handles its events late: the player
+     * may have gone on to other songs, which must not be replaced by the old next one.
+     */
+    boolean isStale(int id) {
+        return id != loadId || (carSongs != null && carTakeover);
+    }
+
+    /**
      * Gives the page {@code ms} to react (answer a command or load a song); if it doesn't,
      * the service goes on with the upcoming songs by itself.
      */
@@ -698,6 +708,25 @@ public class PlaybackService extends MediaLibraryService {
             if (commandAnswered || loadId != before || carSongs != null) return;
             continueWithoutPage();
         }, ms);
+    }
+
+    /**
+     * A song of the upcoming list began: it and the ones before it are no longer
+     * "upcoming". Without this, a frozen page made the service play that song again when
+     * it ended, because it was still the first of the list.
+     */
+    private void consumeUpcoming(@Nullable String id) {
+        if (id == null) return;
+        for (int i = 0; i < upcoming.size(); i++) {
+            JSONObject song = upcoming.get(i);
+            // Same key as AudioEngine._key in native-audio.js
+            String key = song.optString("id", "");
+            if (key.isEmpty()) key = song.optString("videoId", "");
+            if (key.isEmpty()) key = song.optString("path", "");
+            if (!id.equals(key)) continue;
+            upcoming = new ArrayList<>(upcoming.subList(i + 1, upcoming.size()));
+            return;
+        }
     }
 
     private void continueWithoutPage() {
@@ -861,6 +890,7 @@ public class PlaybackService extends MediaLibraryService {
     /** "Next" pressed for the song already prepared: start it right away. Returns its loadId, or -1. */
     int skipToPrepared(String id) {
         if (nextItem == null || id == null || !id.equals(nextId)) return -1;
+        consumeUpcoming(id);
         finishFade();
         if (nextOnOtherDeck) {
             ExoPlayer from = decks[active];
@@ -1043,6 +1073,7 @@ public class PlaybackService extends MediaLibraryService {
     }
 
     private void advanced(String id) {
+        consumeUpcoming(id);
         // A song of the car's queue began by itself: load the one after it
         if (carSongs != null && id != null && id.startsWith(CAR_NEXT_PREFIX)) {
             try {

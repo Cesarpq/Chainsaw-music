@@ -189,6 +189,8 @@ public class ChainsawPlugin extends Plugin {
         public void onCommand(String command) {
             JSObject data = new JSObject();
             data.put("command", command);
+            PlaybackService service = PlaybackService.get();
+            if (service != null) data.put("loadId", service.loadId()); // the song it was pressed in
             notifyListeners("playerCommand", data);
         }
     };
@@ -415,9 +417,15 @@ public class ChainsawPlugin extends Plugin {
     /** The page got a playerCommand (it is running). */
     @PluginMethod
     public void playerCommandAck(PluginCall call) {
-        PlaybackService service = PlaybackService.get();
-        if (service != null) mainHandler.post(service::commandAnswered);
-        call.resolve();
+        Integer id = call.getInt("loadId");
+        mainHandler.post(() -> {
+            PlaybackService service = PlaybackService.get();
+            boolean stale = service != null && id != null && service.isStale(id);
+            if (service != null && !stale) service.commandAnswered();
+            JSObject ret = new JSObject();
+            ret.put("stale", stale);
+            call.resolve(ret);
+        });
     }
 
     /** Shuffle and repeat as the page has them: the notification shows them. */
