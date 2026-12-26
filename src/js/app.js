@@ -683,12 +683,30 @@ class ChainsawApp {
 
   _searchDownloads(query) {
     const normalize = (str) => String(str || '').normalize('NFD').replace(/[̀-ͯ]/g, '').toLowerCase();
-    const terms = normalize(query).split(/\s+/).filter(Boolean);
+    const wordsOf = (str) => normalize(str).split(/[^\p{L}\p{N}]+/u).filter(Boolean);
+    const terms = wordsOf(query);
     if (terms.length === 0) return [];
-    return (this.userData.downloads || []).filter(song => {
-      const haystack = normalize(`${song.title} ${song.artist} ${song.album}`);
-      return terms.every(t => haystack.includes(t));
-    });
+    const wanted = terms.join(' ');
+    // Whole words, or the start of a word from 4 letters on: "ado" is the singer, not the
+    // middle of "Morado". Japanese or Chinese text has no spaces: anywhere counts there.
+    const matches = (words, term) => words.some(w => w === term
+      || (term.length >= 4 && w.startsWith(term))
+      || (/[^\u0000-\u024f]/.test(term) && w.includes(term)));
+    const rank = (song) => {
+      if (wordsOf(song.title).join(' ') === wanted) return 0;
+      const artists = this._recordingArtists(song.artist).map(a => wordsOf(a).join(' '));
+      if (artists[0] === wanted) return 1;
+      if (artists.includes(wanted)) return 2;
+      return 3;
+    };
+    return (this.userData.downloads || [])
+      .filter((song) => {
+        const words = wordsOf(`${song.title || ''} ${song.artist || ''} ${song.album || ''}`);
+        return terms.every(t => matches(words, t));
+      })
+      .map((song, i) => ({ song, i, r: rank(song) }))
+      .sort((a, b) => a.r - b.r || a.i - b.i)
+      .map(x => x.song);
   }
 
   _renderAlbumsGrid(albums) {
@@ -1232,14 +1250,13 @@ class ChainsawApp {
 
     const keyOf = (s) => s && (s.id || s.videoId);
     const favIds = new Set((this.userData.favorites || []).map(keyOf));
-    const dlIds = new Set((this.userData.downloads || []).map(keyOf));
     const current = this.audio.currentTrack;
     const playingId = current ? (current.id || current.videoId) : null;
 
     const rowHtml = (song, index) => {
       const id = song.id || song.videoId;
       const isFav = favIds.has(id);
-      const isDownloaded = dlIds.has(id);
+      const isDownloaded = !!this._downloadFor(song);
       const isDownloading = this.downloadingIds.has(id);
       const isPlaying = playingId !== null && playingId === id;
       const coverUrl = this._coverOf(song);
@@ -1413,7 +1430,7 @@ class ChainsawApp {
     if (this.downloadingIds.has(id)) return false;
 
     // Check if already downloaded
-    const already = this.userData.downloads?.find(d => (d.id || d.videoId) === id);
+    const already = this._downloadFor(song);
     if (already) {
       if (!quiet) this._showToast(`"${song.title}" ya está descargada`);
       return true;
@@ -1597,7 +1614,7 @@ class ChainsawApp {
   }
 
   async _runBulkDownload(songs, key) {
-    const isDone = (s) => this.userData.downloads?.some(d => (d.id || d.videoId) === (s.id || s.videoId));
+    const isDone = (s) => !!this._downloadFor(s);
     const pending = songs.filter(s => s.videoId && !isDone(s) && !this.downloadingIds.has(s.id || s.videoId));
     if (pending.length === 0) {
       this._showToast('Ya está todo descargado');
@@ -1905,6 +1922,58 @@ class ChainsawApp {
     });
   }
 
+  // The download of a song: the same id or, failing that, the same recording under another
+  // id. YouTube Music has several ids for one song (the single, each album it is on), and an
+  // album's ids can change from one day to the next: same title, an artist in common and
+  // the same length (3 s apart at most). Live, acoustic or remix versions keep that in
+  // their title or differ in length, so they are not taken for the original.
+  _downloadFor(song) {
+    const downloads = this.userData.downloads || [];
+    if (!song || downloads.length === 0) return null;
+    let index = this._downloadIndex;
+    if (!index || index.list !== downloads || index.size !== downloads.length) {
+      index = { list: downloads, size: downloads.length, byId: new Map(), byTitle: new Map() };
+      downloads.forEach((d) => {
+        if (!d) return;
+        index.byId.set(d.id || d.videoId, d);
+        const title = this._recordingTitle(d.title);
+        if (!title) return;
+        if (!index.byTitle.has(title)) index.byTitle.set(title, []);
+        index.byTitle.get(title).push(d);
+      });
+      this._downloadIndex = index;
+    }
+    const exact = index.byId.get(song.id || song.videoId);
+    if (exact) return exact;
+    const same = index.byTitle.get(this._recordingTitle(song.title));
+    if (!same || !(song.duration > 0)) return null;
+    // "Levitating" and "Levitating (feat. DaBaby)" are different: the guests named in one
+    // title must appear in the other song too (in its title or among its artists)
+    const people = (x) => {
+      const guests = (/[([]\s*(?:feat|ft|with|con)\b\.?\s*([^)\]]*)[)\]]/i.exec(x.title || '') || [])[1];
+      const invited = this._recordingArtists(guests);
+      return { artists: this._recordingArtists(x.artist), invited, all: new Set([...this._recordingArtists(x.artist), ...invited]) };
+    };
+    const mine = people(song);
+    return same.find((d) => {
+      if (!(d.duration > 0) || Math.abs(d.duration - song.duration) > 3) return false;
+      const other = people(d);
+      return other.artists.some(a => mine.artists.includes(a))
+        && mine.invited.every(a => other.all.has(a)) && other.invited.every(a => mine.all.has(a));
+    }) || null;
+  }
+
+  _recordingTitle(title) {
+    return String(title || '').normalize('NFD').replace(/[\u0300-\u036f]/g, '').toLowerCase()
+      .replace(/[([]\s*(feat|ft|with|con)\b[^)\]]*[)\]]/g, ' ')
+      .replace(/[^\p{L}\p{N}]+/gu, ' ').trim();
+  }
+
+  _recordingArtists(artist) {
+    return String(artist || '').normalize('NFD').replace(/[\u0300-\u036f]/g, '').toLowerCase()
+      .split(/\s*(?:,|&|\bfeat\b\.?|\bft\b\.?)\s*/).map(a => a.trim()).filter(Boolean);
+  }
+
   // Downloaded songs always play from the local file (unless that file failed to play
   // this session: then the song streams, see onError)
   _withDownload(song) {
@@ -1913,7 +1982,12 @@ class ChainsawApp {
       const { isLocal, isDownloaded, path, filePath, ...online } = song;
       return { ...online, isOnline: true };
     }
-    const downloaded = this.userData.downloads?.find(d => (d.id || d.videoId) === id);
+    const downloaded = this._downloadFor(song);
+    if (downloaded && downloaded.path && (downloaded.id || downloaded.videoId) !== id) {
+      // Another id of the same recording: the song stays itself (queue, history, lists)
+      // and only its sound comes from that file
+      return { ...song, isLocal: true, isDownloaded: true, path: downloaded.path, filePath: downloaded.path };
+    }
     if (downloaded && downloaded.path) {
       return { ...song, ...downloaded, isLocal: true, path: downloaded.path };
     }
@@ -2242,7 +2316,7 @@ class ChainsawApp {
       else btnLike.classList.remove('liked');
     }
 
-    const isDownloaded = this.userData.downloads?.some(d => (d.id || d.videoId) === id);
+    const isDownloaded = !!this._downloadFor(song);
     if (btnDownload) {
       btnDownload.style.display = isDownloaded || song.videoId ? '' : 'none';
       if (isDownloaded) {
@@ -3051,12 +3125,19 @@ class ChainsawApp {
 
       if (this._skipTimer) return; // The same failure is reported more than once
 
-      // A stream that dies mid-song usually means its link expired: reload it once in place
-      if (wasPlaying && !this._isLoadingTrack && track && !track.isLocal
-          && position > 1 && isFinite(duration) && duration > 0 && this._streamRetryId !== trackId) {
-        this._streamRetryId = trackId;
-        this._restartCurrentAt(position / duration);
-        return;
+      // An online song that fails usually has a dead link: it expired, or the network changed
+      // (YouTube's links only work on the connection they were asked from). The saved link is
+      // thrown away and the song gets a new one, once, going on from the same second.
+      if (track && !track.isLocal && track.videoId) {
+        window.chainsawAPI?.forgetStream?.(track.videoId);
+        if (!wasPlaying && !this._isLoadingTrack) return; // paused: play asks for a new link
+        if (this._streamRetryId !== trackId && !this._isOffline()) {
+          this._streamRetryId = trackId;
+          if (position > 1 && isFinite(duration) && duration > 0) this._restartCurrentAt(position / duration);
+          else this.playSong(track);
+          return;
+        }
+        this._streamRetryId = null; // choosing it again tries again
       }
 
       // A downloaded file that does not play (missing or damaged): with internet the song
@@ -3681,7 +3762,7 @@ class ChainsawApp {
     this._closeSongMenu();
     const id = song.id || song.videoId;
     const isFav = this.userData.favorites.some(f => (f.id || f.videoId) === id);
-    const downloaded = this.userData.downloads?.find(d => (d.id || d.videoId) === id);
+    const downloaded = this._downloadFor(song);
     const playable = this._isPlayable(song);
 
     const entries = [];
@@ -4900,7 +4981,9 @@ class ChainsawApp {
     const doneIcon = `<svg viewBox="0 0 24 24" fill="none" stroke="#34d399" stroke-width="2.5"><polyline points="20 6 9 17 4 12"></polyline></svg>`;
     document.querySelectorAll('.song-row[data-id]').forEach((row) => {
       const id = row.getAttribute('data-id');
-      const isDownloaded = downloaded.has(id);
+      // The row's song, to recognize a download made under another id
+      const song = row.closest('tbody')?._songTable?.songList?.[Number(row.getAttribute('data-index'))];
+      const isDownloaded = downloaded.has(id) || !!(song && this._downloadFor(song));
       const badge = row.querySelector('.song-dl-badge');
       if (badge) badge.hidden = !isDownloaded;
       const fav = row.querySelector('[data-action="fav"]');
@@ -5352,6 +5435,7 @@ class ChainsawApp {
     window.addEventListener('offline', () => this._planNext());
     window.addEventListener('online', () => {
       this._offlineUntil = 0;
+      window.chainsawAPI?.forgetStream?.(null); // links from the previous connection
       this._planNext();
     });
   }

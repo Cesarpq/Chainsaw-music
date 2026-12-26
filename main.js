@@ -1960,6 +1960,14 @@ handleIpc('resolve-stream', async (event, videoId) => {
 });
 
 // IPC Pre-cache upcoming song in queue
+// A link that failed, or every link (null) after changing networks: YouTube's links only
+// work on the connection they were asked from
+handleIpc('forget-stream', (event, videoId) => {
+  if (videoId === null) streamCache.clear();
+  else streamCache.delete(videoId);
+  return true;
+});
+
 handleIpc('prefetch-stream', async (event, videoId) => {
   if (!isVideoId(videoId) || getCachedStream(videoId)) return;
   resolveStream(videoId).catch(() => {});

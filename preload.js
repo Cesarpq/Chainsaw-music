@@ -55,6 +55,7 @@ contextBridge.exposeInMainWorld('chainsawAPI', {
   setMiniMode: (enabled) => ipcRenderer.invoke('set-mini-mode', enabled),
   toggleFullscreen: (enabled) => ipcRenderer.invoke('toggle-fullscreen', enabled),
   resolveStream: (videoId) => ipcRenderer.invoke('resolve-stream', videoId),
+  forgetStream: (videoId) => ipcRenderer.invoke('forget-stream', videoId ?? null),
   prefetchStream: (videoId) => ipcRenderer.invoke('prefetch-stream', videoId),
 
   // Offline Downloads

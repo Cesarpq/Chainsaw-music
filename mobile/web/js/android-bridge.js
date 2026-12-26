@@ -51,6 +51,19 @@
     return null;
   }
 
+  // YouTube's links only work on the connection they were asked from: going from Wi-Fi to
+  // mobile data (or back) makes every saved link useless
+  function forgetStream(videoId) {
+    if (videoId) streamCache.delete(videoId);
+    else streamCache.clear();
+  }
+  let networkType = navigator.connection && navigator.connection.type;
+  navigator.connection?.addEventListener?.('change', () => {
+    const type = navigator.connection.type;
+    if (type !== networkType) forgetStream();
+    networkType = type;
+  });
+
   function resolveStream(videoId) {
     const hit = cachedStream(videoId);
     if (hit) return Promise.resolve(hit);
@@ -551,6 +564,7 @@
     resolveStream: (videoId) => (isVideoId(videoId)
       ? resolveStream(videoId)
       : Promise.reject(new Error('Identificador de canción no válido'))),
+    forgetStream: async (videoId) => { forgetStream(videoId); return true; },
     prefetchStream: async (videoId) => {
       if (isVideoId(videoId)) resolveStream(videoId).catch(() => {});
     },
