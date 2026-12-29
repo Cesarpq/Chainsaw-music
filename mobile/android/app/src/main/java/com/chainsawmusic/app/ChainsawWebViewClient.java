@@ -1,11 +1,17 @@
 package com.chainsawmusic.app;
 
+import android.app.Activity;
 import android.content.ContentResolver;
 import android.content.Context;
 import android.content.UriPermission;
 import android.net.Uri;
+import android.os.Handler;
+import android.os.Looper;
 import android.os.ParcelFileDescriptor;
+import android.os.SystemClock;
+import android.util.Log;
 import android.webkit.MimeTypeMap;
+import android.webkit.RenderProcessGoneDetail;
 import android.webkit.WebResourceRequest;
 import android.webkit.WebResourceResponse;
 import android.webkit.WebView;
@@ -67,9 +73,35 @@ public class ChainsawWebViewClient extends BridgeWebViewClient {
     }
 
     private final Context context;
+    private final Bridge bridge;
+    private static final long CRASH_WINDOW_MS = 60000;
+    private static final int MAX_CRASHES = 3;
+    private static long firstCrashAt;
+    private static int crashes;
+
+    /**
+     * The page's process ended: Android closed it to free memory (usual with the app in the
+     * background for long) or it crashed. Not handling it closes the whole app, music
+     * included. The activity is created again with a new page, which picks up the song the
+     * service is playing. If it keeps failing, the app is allowed to close.
+     */
+    @Override
+    public boolean onRenderProcessGone(WebView view, RenderProcessGoneDetail detail) {
+        long now = SystemClock.elapsedRealtime();
+        if (crashes == 0 || now - firstCrashAt > CRASH_WINDOW_MS) {
+            firstCrashAt = now;
+            crashes = 0;
+        }
+        Log.w("Chainsaw", "Page process gone, crashed: " + detail.didCrash());
+        Activity activity = bridge.getActivity();
+        if (++crashes > MAX_CRASHES || activity == null || activity.isFinishing()) return false;
+        new Handler(Looper.getMainLooper()).post(activity::recreate);
+        return true;
+    }
 
     public ChainsawWebViewClient(Bridge bridge) {
         super(bridge);
+        this.bridge = bridge;
         this.context = bridge.getContext().getApplicationContext();
     }
 

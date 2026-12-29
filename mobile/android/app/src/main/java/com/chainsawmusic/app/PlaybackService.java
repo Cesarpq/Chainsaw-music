@@ -116,6 +116,7 @@ public class PlaybackService extends MediaLibraryService {
     private List<JSONObject> carSongs;     // null: the page drives playback
     private int carIndex;
     private int carToken;                  // a newer choice cancels slower stream lookups
+    @Nullable private String currentId;    // song playing now, as the page names it
     private boolean carLoading;            // the first song's stream is being found
     private static final String CAR_NEXT_PREFIX = "car:";
     private final Handler main = new Handler(Looper.getMainLooper());
@@ -741,6 +742,20 @@ public class PlaybackService extends MediaLibraryService {
         loadCarSong(0, 0, 0);
     }
 
+    void setCurrentId(@Nullable String id) {
+        currentId = id;
+    }
+
+    /** Id of the song playing now (AudioEngine._key in native-audio.js), or null. */
+    @Nullable
+    String currentSongId() {
+        if (carSongs == null) return currentId;
+        if (carIndex < 0 || carIndex >= carSongs.size()) return null;
+        JSONObject song = carSongs.get(carIndex);
+        String id = song.optString("id", "");
+        return id.isEmpty() ? song.optString("videoId", "") : id;
+    }
+
     /**
      * The page is running again and found the song in its own queue: it takes playback
      * back (its queue goes on after this song) instead of the service's short list.
@@ -748,7 +763,9 @@ public class PlaybackService extends MediaLibraryService {
      */
     boolean adoptTakeover(int id) {
         if (carSongs == null || !carTakeover || id != loadId) return false;
+        String playing = currentSongId();
         leaveCarQueue();
+        currentId = playing;
         clearNext();
         return true;
     }
@@ -823,6 +840,7 @@ public class PlaybackService extends MediaLibraryService {
     // ── Playback ───────────────────────────────────────────────────
     /** Plays a song now, replacing whatever was playing or prepared. Returns its loadId. */
     int load(MediaItem item, long startMs, boolean autoplay) {
+        currentId = null; // see setCurrentId
         finishFade();
         clearNext();
         ExoPlayer p = decks[active];
@@ -890,6 +908,7 @@ public class PlaybackService extends MediaLibraryService {
     /** "Next" pressed for the song already prepared: start it right away. Returns its loadId, or -1. */
     int skipToPrepared(String id) {
         if (nextItem == null || id == null || !id.equals(nextId)) return -1;
+        currentId = id;
         consumeUpcoming(id);
         finishFade();
         if (nextOnOtherDeck) {
@@ -1073,6 +1092,7 @@ public class PlaybackService extends MediaLibraryService {
     }
 
     private void advanced(String id) {
+        currentId = id;
         consumeUpcoming(id);
         // A song of the car's queue began by itself: load the one after it
         if (carSongs != null && id != null && id.startsWith(CAR_NEXT_PREFIX)) {

@@ -145,7 +145,7 @@
       const res = await native('loadLibrary');
       if (res && res.text) {
         const saved = JSON.parse(res.text);
-        if (saved && typeof saved === 'object' && !Array.isArray(saved)) result = { ...result, ...saved };
+        if (saved && typeof saved === 'object' && !Array.isArray(saved)) result = { ...result, ...window.ChainsawLibraryGuard.sanitizeLibrary(saved) };
       }
       if (!Array.isArray(result.downloads)) result.downloads = [];
 
@@ -163,10 +163,12 @@
           result.downloads.push({ ...meta, isDownloaded: true, path: meta.path, filePath: meta.path });
         });
       }
+      return result;
     } catch (err) {
+      // There is a library that could not be read: nothing is saved over it
       console.error('Error loading library data:', err);
+      return { ...result, loadError: 'No se pudo leer tu biblioteca. No se ha borrado nada: cierra la app y vuelve a abrirla. Lo que cambies ahora no se guardará.' };
     }
-    return result;
   }
 
   // ── App updates ──────────────────────────────────────────────────

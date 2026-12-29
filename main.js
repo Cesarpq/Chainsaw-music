@@ -27,6 +27,7 @@ const {
   parseDelimited,
   isOpaqueId
 } = require('./lib/library-utils');
+const { sanitizeLibrary, hasContent, isObject } = require('./src/js/library-guard');
 
 // The data folder stays %APPDATA%\chainsaw-music in the installed app too: Electron would
 // otherwise name it after the installer's product name ("Chainsaw Music").
@@ -134,6 +135,22 @@ function isApprovedMediaPath(file) {
   }
   return false;
 }
+
+// ── Unexpected errors ───────────────────────────────────────────
+// Written to errors.log in the data folder (it stays on this computer) instead of
+// Electron's technical dialog; the app goes on.
+let pageCrashes = []; // times of the page's recent crashes
+function logProblem(kind, err) {
+  const text = `${new Date().toISOString()} [${app.getVersion()}] ${kind}: ${(err && err.stack) || err}\n`;
+  console.error(text);
+  try {
+    const file = path.join(app.getPath('userData'), 'errors.log');
+    if (fs.existsSync(file) && fs.statSync(file).size > 512 * 1024) fs.renameSync(file, file + '.old');
+    fs.appendFileSync(file, text, 'utf8');
+  } catch (e) { /* no disk space or no permission */ }
+}
+process.on('uncaughtException', (err) => logProblem('uncaughtException', err));
+process.on('unhandledRejection', (err) => logProblem('unhandledRejection', err));
 
 // Allow autoplay without requiring user gesture (critical for seamless track transitions)
 app.commandLine.appendSwitch('autoplay-policy', 'no-user-gesture-required');
@@ -639,7 +656,10 @@ function startResolverDaemon() {
 
     proc.on('exit', (code, signal) => {
       console.log('Stream resolver daemon exited with code:', code);
-      if (streamResolverProcess === proc) streamResolverProcess = null;
+      // An old process ending after its replacement started (yt-dlp update) must not
+      // cancel what the new one is doing
+      if (streamResolverProcess && streamResolverProcess !== proc) return;
+      streamResolverProcess = null;
       failPendingRequests('El servicio de música se detuvo');
       if (!isReady && signal === null) {
         if (stderrTail.includes('ModuleNotFoundError')) {
@@ -1080,6 +1100,18 @@ function createWindow() {
   });
 
   mainWindow.loadFile(path.join(__dirname, 'src', 'index.html'));
+
+  // The page's process ended (out of memory, a graphics driver failure…): the window would
+  // stay blank. It is loaded again, unless it keeps failing.
+  mainWindow.webContents.on('render-process-gone', (event, details) => {
+    logProblem('render-process-gone', new Error(`${details.reason} (${details.exitCode})`));
+    if (isQuitting || details.reason === 'clean-exit') return;
+    const now = Date.now();
+    pageCrashes = pageCrashes.filter(t => now - t < 60000);
+    pageCrashes.push(now);
+    if (pageCrashes.length > 3) return;
+    setTimeout(() => { if (mainWindow && !mainWindow.isDestroyed()) mainWindow.webContents.reload(); }, 300);
+  });
 
   // Before closing, the page saves the changes it has not written yet (it groups them
   // for a second, see _saveUserData in app.js). Waits at most CLOSE_FLUSH_TIMEOUT_MS.
@@ -2095,11 +2127,8 @@ handleIpc('load-user-data', async () => {
   try {
     const saved = await readLibraryFile();
     if (saved) {
-      result = { ...result, ...migrateLocalSongIds(saved) };
-      if (Array.isArray(result.playlists)) {
-        result.playlists.forEach(p => { if (p && p.cover) p.cover = migratePlaylistCoverUrl(p.cover, coversPath); });
-      }
-      if (!result.downloads) result.downloads = [];
+      result = { ...result, ...migrateLocalSongIds(sanitizeLibrary(saved)) };
+      result.playlists.forEach(p => { if (p.cover) p.cover = migratePlaylistCoverUrl(p.cover, coversPath); });
       // Forget downloads whose file was removed outside the app
       result.downloads = result.downloads.filter(d => !d.path || fs.existsSync(d.path));
     }
@@ -2140,21 +2169,51 @@ handleIpc('load-user-data', async () => {
       }
     }
 
+    libraryUnread = false;
     return result;
   } catch (err) {
+    // Not "no library yet": there is one that could not be read. An empty one must never
+    // be saved over it, so nothing is written until a later start reads it.
     console.error('Error loading library data:', err);
-    return result;
+    libraryUnread = true;
+    return { ...result, loadError: 'No se pudo leer tu biblioteca. No se ha borrado nada: cierra la app y vuelve a abrirla. Lo que cambies ahora no se guardará.' };
   }
 });
 
-// Reads the library, falling back to the previous version if the file is unreadable.
-// An unreadable library is kept aside so the next save does not silently replace it.
+// True when there is a library that could not be read: nothing is saved over it
+let libraryUnread = false;
+
+// On Windows an antivirus, a sync client or a backup can hold a file for a moment
+async function retryBusy(action) {
+  for (let attempt = 1; ; attempt++) {
+    try {
+      return await action();
+    } catch (err) {
+      if (attempt >= 10 || !['EBUSY', 'EPERM', 'EACCES', 'EMFILE'].includes(err.code)) throw err;
+      await new Promise(r => setTimeout(r, 50 * attempt));
+    }
+  }
+}
+
+// Reads the library, falling back to the previous version and then to the dated copies.
+// A damaged library is kept aside so the next save does not silently replace it. Throws
+// when a file exists but can't be read: that is not the same as a damaged one.
 async function readLibraryFile() {
-  for (const file of [libraryDataFile, libraryBackupFile]) {
-    if (!fs.existsSync(file)) continue;
+  const copies = await libraryCopies();
+  for (const file of [libraryDataFile, libraryBackupFile, ...copies]) {
+    let text;
+    try {
+      text = await retryBusy(() => fs.promises.readFile(file, 'utf8'));
+    } catch (err) {
+      if (err.code === 'ENOENT') continue;
+      throw err;
+    }
     try {
       // Tolerate a UTF-8 byte order mark (added by some editors)
-      return JSON.parse((await fs.promises.readFile(file, 'utf8')).replace(/^﻿/, ''));
+      const data = JSON.parse(text.replace(/^\uFEFF/, ''));
+      if (!isObject(data)) throw new Error('not a library');
+      await keepLibraryCopy(data, text, copies);
+      return data;
     } catch (err) {
       console.error('Unreadable library file:', file, err.message);
       if (file === libraryDataFile) {
@@ -2164,6 +2223,32 @@ async function readLibraryFile() {
     }
   }
   return null;
+}
+
+// ── Dated copies of the library ─────────────────────────────────
+// One per day and per app version, made at startup before anything is saved, so an update
+// or a mistake can always be undone. The last LIBRARY_COPIES are kept.
+const libraryCopiesPath = path.join(userDataPath, 'library-copies');
+const LIBRARY_COPIES = 10;
+
+async function libraryCopies() {
+  const names = await fs.promises.readdir(libraryCopiesPath).catch(() => []);
+  return names.filter(n => /^\d{4}-\d{2}-\d{2}-v[\w.-]+\.json$/.test(n))
+    .sort((a, b) => b.localeCompare(a, 'en', { numeric: true })).map(n => path.join(libraryCopiesPath, n));
+}
+
+async function keepLibraryCopy(data, text, existing) {
+  if (!hasContent(data)) return;
+  const file = path.join(libraryCopiesPath, `${new Date().toISOString().slice(0, 10)}-v${app.getVersion()}.json`);
+  if (existing.includes(file)) return;
+  try {
+    await fs.promises.mkdir(libraryCopiesPath, { recursive: true });
+    await fs.promises.writeFile(file + '.tmp', text, 'utf8');
+    await fs.promises.rename(file + '.tmp', file);
+    for (const old of [file, ...existing].slice(LIBRARY_COPIES)) await fs.promises.unlink(old).catch(() => {});
+  } catch (err) {
+    console.warn('Could not keep a library copy:', err.message);
+  }
 }
 
 // Write to a temp file and rename over the library, keeping the previous version as .bak.
@@ -2178,9 +2263,11 @@ async function writeLibraryFile(json) {
     await handle.close();
   }
   if (fs.existsSync(libraryDataFile)) {
-    await fs.promises.copyFile(libraryDataFile, libraryBackupFile);
+    // The copy is a second safety net: failing to make it must not lose the new data
+    await retryBusy(() => fs.promises.copyFile(libraryDataFile, libraryBackupFile))
+      .catch(err => console.warn('Could not update the library backup:', err.message));
   }
-  await fs.promises.rename(tmpFile, libraryDataFile);
+  await retryBusy(() => fs.promises.rename(tmpFile, libraryDataFile));
 }
 
 // Saves are coalesced: at most one write runs at a time and only the latest data is written
@@ -2189,6 +2276,10 @@ let libraryWriteInFlight = null;
 
 handleIpc('save-user-data', async (event, data) => {
   const closeFlush = closeFlushDone; // a save requested after the window began closing
+  if (libraryUnread) {
+    if (closeFlush) closeFlush();
+    return false;
+  }
   pendingLibraryJson = JSON.stringify(data); // compact: written often
   if (!libraryWriteInFlight) {
     libraryWriteInFlight = (async () => {

@@ -46,10 +46,15 @@ import java.net.HttpURLConnection;
 import java.net.URL;
 import java.nio.charset.Charset;
 import java.nio.charset.StandardCharsets;
+import java.text.SimpleDateFormat;
 import java.util.ArrayDeque;
+import java.util.ArrayList;
 import java.util.Arrays;
+import java.util.Collections;
+import java.util.Date;
 import java.util.Deque;
 import java.util.HashSet;
+import java.util.List;
 import java.util.Locale;
 import java.util.Set;
 import java.util.concurrent.CountDownLatch;
@@ -289,11 +294,39 @@ public class ChainsawPlugin extends Plugin {
         }
         long startMs = Math.round(call.getDouble("startSeconds", 0.0) * 1000);
         boolean autoplay = Boolean.TRUE.equals(call.getBoolean("autoplay", true));
+        String id = call.getString("id");
         PlaybackService.events = playerEvents;
         withService(null, service -> {
             JSObject ret = new JSObject();
             service.leaveCarQueue(); // the page drives playback again
             ret.put("loadId", service.load(item, startMs, autoplay));
+            service.setCurrentId(id);
+            call.resolve(ret);
+        });
+    }
+
+    /**
+     * What the player has now: { id, loadId, position, duration, playing, takeover }, or {}
+     * when it has nothing. Asked by a page that has just been loaded: Android may close the
+     * page's process (or the activity) while the service keeps playing.
+     */
+    @PluginMethod
+    public void playerCurrent(PluginCall call) {
+        PlaybackService.events = playerEvents;
+        mainHandler.post(() -> {
+            JSObject ret = new JSObject();
+            PlaybackService service = PlaybackService.get(); // not started just for this
+            String id = service == null ? null : service.currentSongId();
+            ExoPlayer p = service == null ? null : service.activePlayer();
+            if (id != null && p != null && p.getMediaItemCount() > 0 && p.getPlayerError() == null
+                && p.getPlaybackState() != Player.STATE_IDLE && p.getPlaybackState() != Player.STATE_ENDED) {
+                ret.put("id", id);
+                ret.put("loadId", service.loadId());
+                ret.put("position", Math.max(0, p.getCurrentPosition()) / 1000.0);
+                ret.put("duration", p.getDuration() == C.TIME_UNSET ? 0 : p.getDuration() / 1000.0);
+                ret.put("playing", p.getPlayWhenReady());
+                ret.put("carQueue", service.inCarQueue());
+            }
             call.resolve(ret);
         });
     }
@@ -679,12 +712,24 @@ public class ChainsawPlugin extends Plugin {
             File main = libraryFile();
             File backup = new File(main.getPath() + ".bak");
             String text = null;
-            for (File f : new File[] { main, backup }) {
+            List<File> files = new ArrayList<>(Arrays.asList(main, backup));
+            List<File> copies = libraryCopies();
+            files.addAll(copies);
+            for (File f : files) {
                 if (!f.isFile()) continue;
+                String candidate;
                 try (InputStream in = new FileInputStream(f)) {
-                    String candidate = decodeText(readBytes(in, Long.MAX_VALUE));
-                    new JSONObject(candidate); // must be readable
+                    candidate = decodeText(readBytes(in, Long.MAX_VALUE));
+                } catch (IOException | OutOfMemoryError e) {
+                    // It exists but can't be read now: not the same as a damaged or missing
+                    // one. The page is told, so it saves nothing over it.
+                    call.reject("No se pudo leer la biblioteca");
+                    return;
+                }
+                try {
+                    JSONObject data = new JSONObject(candidate); // must be readable
                     text = candidate;
+                    keepLibraryCopy(data, candidate, copies);
                     break;
                 } catch (Exception e) {
                     Log.w(TAG, "Unreadable library file " + f.getName(), e);
@@ -696,9 +741,9 @@ public class ChainsawPlugin extends Plugin {
             }
             ret.put("text", text);
             JSArray downloads = new JSArray();
-            File[] files = downloadsDir().listFiles();
-            if (files != null) {
-                for (File f : files) {
+            File[] audio = downloadsDir().listFiles();
+            if (audio != null) {
+                for (File f : audio) {
                     if (f.isFile() && AUDIO_EXTENSIONS.contains(ChainsawWebViewClient.extension(f.getName()))) {
                         downloads.put(f.getAbsolutePath());
                     }
@@ -708,6 +753,46 @@ public class ChainsawPlugin extends Plugin {
             ret.put("downloadsDir", downloadsDir().getAbsolutePath());
             call.resolve(ret);
         });
+    }
+
+    // Dated copies of the library, as on the desktop: one per day and per app version, made
+    // at startup before anything is saved. The last LIBRARY_COPIES are kept.
+    private static final int LIBRARY_COPIES = 10;
+
+    private File libraryCopiesDir() {
+        return new File(getContext().getFilesDir(), "library-copies");
+    }
+
+    /** Newest first. */
+    private List<File> libraryCopies() {
+        List<File> copies = new ArrayList<>();
+        File[] found = libraryCopiesDir().listFiles((dir, name) -> name.endsWith(".json"));
+        if (found != null) copies.addAll(Arrays.asList(found));
+        Collections.sort(copies, (a, b) -> Long.compare(b.lastModified(), a.lastModified()));
+        return copies;
+    }
+
+    private void keepLibraryCopy(JSONObject data, String text, List<File> existing) {
+        boolean hasContent = false;
+        for (String key : new String[] { "favorites", "downloads", "playlists", "history" }) {
+            hasContent |= data.optJSONArray(key) != null && data.optJSONArray(key).length() > 0;
+        }
+        if (!hasContent) return; // an empty library must not push out the good copies
+        String day = new SimpleDateFormat("yyyy-MM-dd", Locale.ROOT).format(new Date());
+        File file = new File(libraryCopiesDir(), day + "-v" + AppUpdates.installedVersion(getContext()) + ".json");
+        if (file.exists()) return;
+        File tmp = new File(file.getPath() + ".tmp");
+        try {
+            libraryCopiesDir().mkdirs();
+            try (FileOutputStream out = new FileOutputStream(tmp)) {
+                out.write(text.getBytes(StandardCharsets.UTF_8));
+            }
+            if (!tmp.renameTo(file)) throw new IOException("rename");
+            for (int i = LIBRARY_COPIES - 1; i < existing.size(); i++) existing.get(i).delete();
+        } catch (IOException e) {
+            Log.w(TAG, "Could not keep a library copy", e);
+            tmp.delete();
+        }
     }
 
     /** Writes a temp file and renames it over the library, keeping the previous version as .bak. */
@@ -727,7 +812,13 @@ public class ChainsawPlugin extends Plugin {
                     out.flush();
                     out.getFD().sync(); // on disk before the rename: a power cut can't leave it empty
                 }
-                if (main.isFile()) copyFile(main, new File(main.getPath() + ".bak"));
+                if (main.isFile()) {
+                    try {
+                        copyFile(main, new File(main.getPath() + ".bak"));
+                    } catch (IOException e) { // a second safety net: the new data is saved anyway
+                        Log.w(TAG, "Could not update the library backup", e);
+                    }
+                }
                 if (!tmp.renameTo(main)) throw new IOException("No se pudo guardar la biblioteca");
                 call.resolve();
             } catch (Exception e) {

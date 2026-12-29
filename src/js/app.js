@@ -99,6 +99,8 @@ class ChainsawApp {
     this._backStack = [];            // ids of the songs heard, for "previous" in shuffle
     this._skipTimer = null;          // pending skip after a song failed
     this._consecutiveFailures = 0;
+    this._libraryRead = false;       // nothing is saved until the saved library was read
+    this._savingBlocked = false;     // it could not be read: this session writes nothing
     this._streamRetryId = null;      // song already reloaded after its link failed
     this._playSongReq = 0;           // latest playSong request; older ones are ignored
     this._isLoadingTrack = false;
@@ -163,23 +165,27 @@ class ChainsawApp {
     ];
   }
 
-  async init() {
-    this._initVisualizer();
-    this._initLyrics();
-    this._setupWindowControls();
-    this._setupSaveFlush();
-    this._setupCoverFallback();
-    this._setupNavigation();
-    this._setupSearch();
-    this._setupPlayerUI();
-    this._setupAudioListeners();
-    this._setupEqualizer();
-    this._setupAudioEffectsUI();
-    this._setupModals();
-    this._setupShortcuts();
-    this._setupLocalScanning();
+  // One part of the start-up failing must not leave the rest of the app without buttons
+  _startSteps(names) {
+    names.forEach((name) => {
+      try {
+        this[name]();
+      } catch (e) {
+        console.error(`Start-up step ${name} failed:`, e);
+      }
+    });
+  }
 
-    await this._loadUserData();
+  async init() {
+    this._startSteps(['_initVisualizer', '_initLyrics', '_setupWindowControls', '_setupSaveFlush',
+      '_setupCoverFallback', '_setupNavigation', '_setupSearch', '_setupPlayerUI', '_setupAudioListeners',
+      '_setupEqualizer', '_setupAudioEffectsUI', '_setupModals', '_setupShortcuts', '_setupLocalScanning']);
+
+    try {
+      await this._loadUserData();
+    } catch (e) {
+      console.error('Start-up step _loadUserData failed:', e);
+    }
     this.userDataLoaded = true; // read by the Android screens (mobile-ui.js)
     // The covers of downloaded songs are saved (again) while there is internet, so they
     // show when listening offline
@@ -192,16 +198,8 @@ class ChainsawApp {
         this._cacheCovers([...(this.userData.downloads || []), ...listed]);
       }, 8000);
     }
-    this._renderHome();
-    this._updateGreeting();
-    this._setupSongMenu();
-    this._setupListToolbars();
-    this._setupNowPlaying();
-    this._setupTrayAndMini();
-    this._setupSettings();
-    this._setupShortcutsHelp();
-    this._setupCloseBehavior();
-    this._setupFileDrop();
+    this._startSteps(['_renderHome', '_updateGreeting', '_setupSongMenu', '_setupListToolbars', '_setupNowPlaying',
+      '_setupTrayAndMini', '_setupSettings', '_setupShortcutsHelp', '_setupCloseBehavior', '_setupFileDrop']);
     // Android: a YouTube link shared from another app
     window.chainsawAPI?.onSharedText?.((text) => {
       const url = (String(text).match(/https?:\/\/\S+/) || [])[0];
@@ -1624,18 +1622,26 @@ class ChainsawApp {
     const job = this._bulkDownload = { cancelled: false, key, done: 0, total: pending.length };
     let ok = 0;
     let failed = 0;
+    let failedInARow = 0;
     for (let i = 0; i < pending.length && !job.cancelled; i++) {
       job.done = i;
       this._refreshBulkButtons();
       this._setBackgroundTask('bulk', `Descargando ${i + 1} de ${pending.length}: ${pending[i].title || ''}`);
-      if (await this.handleDownload(pending[i], null, { quiet: true })) ok++;
-      else failed++;
+      if (await this.handleDownload(pending[i], null, { quiet: true })) {
+        ok++;
+        failedInARow = 0;
+      } else {
+        failed++;
+        failedInARow++;
+      }
+      // No internet, a full disk or an outdated yt-dlp: the rest would fail as well
+      if (failedInARow >= 5) break;
     }
     this._setBackgroundTask('bulk', null);
     this._bulkDownload = null;
     this._refreshBulkButtons();
     if (this.activeView === 'downloads') this._renderDownloads();
-    this._showToast(`${job.cancelled ? 'Descarga cancelada: ' : ''}${ok} de ${pending.length} canciones descargadas${failed ? ` (${failed} fallaron)` : ''}`);
+    this._showToast(`${job.cancelled ? 'Descarga cancelada: ' : ''}${ok} de ${pending.length} canciones descargadas${failedInARow >= 5 ? '. Se paró porque fallaron 5 seguidas: revisa la conexión y el espacio libre' : failed ? ` (${failed} fallaron)` : ''}`);
   }
 
   // The list the playlist / album screen is showing now, as a downloadAll key
@@ -1922,6 +1928,26 @@ class ChainsawApp {
     });
   }
 
+  // The last playback errors, kept on this device to find out later why a song failed
+  // (localStorage "chainsaw.playbackErrors"; nothing is sent anywhere)
+  _notePlaybackError(track, code, reason) {
+    try {
+      const KEY = 'chainsaw.playbackErrors';
+      const list = JSON.parse(localStorage.getItem(KEY) || '[]');
+      list.push({
+        at: new Date().toISOString(),
+        song: track ? `${track.title} (${track.id || track.videoId})` : '',
+        local: !!(track && track.isLocal),
+        code,
+        reason: reason.slice(0, 160),
+        onLine: navigator.onLine,
+        hidden: document.hidden,
+        position: Math.round(Number(this.audio.audio.currentTime) || 0)
+      });
+      localStorage.setItem(KEY, JSON.stringify(list.slice(-60)));
+    } catch (e) { /* storage full or not available */ }
+  }
+
   // The download of a song: the same id or, failing that, the same recording under another
   // id. YouTube Music has several ids for one song (the single, each album it is on), and an
   // album's ids can change from one day to the next: same title, an artist in common and
@@ -1978,7 +2004,8 @@ class ChainsawApp {
   // this session: then the song streams, see onError)
   _withDownload(song) {
     const id = song.id || song.videoId;
-    if (this._brokenDownloads?.has(id) && song.videoId) {
+    // Without internet the file is still the best chance
+    if (this._brokenDownloads?.get(id) > Date.now() && song.videoId && !this._isOffline()) {
       const { isLocal, isDownloaded, path, filePath, ...online } = song;
       return { ...online, isOnline: true };
     }
@@ -2059,6 +2086,7 @@ class ChainsawApp {
       this._consecutiveFailures = 0;
       this._startListenSession(song);
       if (this._streamRetryId !== (song.id || song.videoId)) this._streamRetryId = null;
+      if (this._localRetryId !== (song.id || song.videoId)) this._localRetryId = null;
 
       if (this._pendingSeekRatio !== null) {
         const dur = this.audio.audio.duration;
@@ -2793,8 +2821,9 @@ class ChainsawApp {
     if (empty) return;
 
     const minutes = Math.round(data.seconds / 60);
-    const topSong = data.songs[0];
-    const topArtist = data.artists[0];
+    // Counted songs whose details are missing leave the lists shorter, or empty
+    const topSong = data.songs[0] || { song: { title: '—', artist: '' }, plays: 0 };
+    const topArtist = data.artists[0] || { artist: { name: '—' }, plays: 0 };
     document.getElementById('statsWrapped').innerHTML = `
       <div class="stats-wrapped-item">
         <span class="stats-wrapped-label">Tu canción ${this.escapeHTML(periodName)}</span>
@@ -3114,9 +3143,12 @@ class ChainsawApp {
       }
     };
 
-    this.audio.onError = () => {
+    this.audio.onError = (message) => {
       const track = this.audio.currentTrack;
       const trackId = track && (track.id || track.videoId);
+      const code = Number(this.audio.audio.error && this.audio.audio.error.code) || 0;
+      const reason = String(message || '');
+      this._notePlaybackError(track, code, reason);
       const wasPlaying = this.audio.isPlaying;
       const position = this.audio.audio.currentTime;
       const duration = this.audio.audio.duration;
@@ -3130,7 +3162,12 @@ class ChainsawApp {
       // thrown away and the song gets a new one, once, going on from the same second.
       if (track && !track.isLocal && track.videoId) {
         window.chainsawAPI?.forgetStream?.(track.videoId);
-        if (!wasPlaying && !this._isLoadingTrack) return; // paused: play asks for a new link
+      }
+      // Paused: nothing to fix now, and nothing must start by itself. Play loads the song
+      // again from there (togglePlayback). While paused Android can take the decoder away for
+      // another app (a video, a game), which is reported as an error of the song.
+      if (track && !wasPlaying && !this._isLoadingTrack) return;
+      if (track && !track.isLocal && track.videoId) {
         if (this._streamRetryId !== trackId && !this._isOffline()) {
           this._streamRetryId = trackId;
           if (position > 1 && isFinite(duration) && duration > 0) this._restartCurrentAt(position / duration);
@@ -3140,22 +3177,34 @@ class ChainsawApp {
         this._streamRetryId = null; // choosing it again tries again
       }
 
-      // A downloaded file that does not play (missing or damaged): with internet the song
-      // streams instead of being skipped, and the list marks it as not downloaded
-      if (track && track.isLocal && track.videoId && !this._isOffline()
-          && !(this._brokenDownloads && this._brokenDownloads.has(trackId))) {
-        this._brokenDownloads = this._brokenDownloads || new Set();
-        this._brokenDownloads.add(trackId);
-        console.warn('Downloaded file failed, streaming instead:', track.path);
-        this._showToast(`El archivo descargado de "${track.title || 'esta canción'}" falló: suena online`);
-        this.playSong(track);
-        return;
+      // A downloaded song that fails: one error does not mean a bad file (the player can fail
+      // for a moment), so the file gets a second try. If it fails again the song streams, for
+      // ten minutes and only while there is internet: offline the file is always used.
+      if (track && track.isLocal && track.videoId) {
+        if (this._localRetryId !== trackId) {
+          this._localRetryId = trackId;
+          console.warn('Downloaded file failed, trying it again:', track.path);
+          this.playSong(track);
+          return;
+        }
+        this._localRetryId = null;
+        if (!this._isOffline()) {
+          this._brokenDownloads = this._brokenDownloads || new Map();
+          this._brokenDownloads.set(trackId, Date.now() + 10 * 60 * 1000);
+          this._showToast(`El archivo descargado de "${track.title || 'esta canción'}" falló: suena online`);
+          this.playSong(track);
+          return;
+        }
       }
 
       // An online song failing without a connection: for a minute only downloaded songs
       // are chosen, and the next one starts at once
-      const offlineFailure = track && !track.isLocal && (this._isOffline() || navigator.onLine === false);
-      if (track && !track.isLocal && navigator.onLine === false) this._offlineUntil = Date.now() + 60000;
+      // The phone can say it is online with a connection that reaches nothing (a Wi-Fi without
+      // internet, no coverage): two network errors in a row on one song count as offline
+      const noNetwork = [2001, 2002].includes(code)
+        || /resolve|network|HTTPSConnection|getaddrinfo|timed out|ENOTFOUND|EAI_AGAIN/i.test(reason);
+      if (track && !track.isLocal && (navigator.onLine === false || noNetwork)) this._offlineUntil = Date.now() + 60000;
+      const offlineFailure = !!track && !track.isLocal && this._isOffline();
       this._showToast(offlineFailure
         ? `Sin conexión: "${track.title || 'esta canción'}" no está descargada`
         : track?.title ? `No se pudo reproducir "${track.title}"` : 'No se pudo reproducir la canción');
@@ -5158,10 +5207,14 @@ class ChainsawApp {
     try {
       const data = await window.chainsawAPI?.loadUserData();
       if (data) {
-        this.userData = { ...this.userData, ...data };
-        if (!this.userData.downloads) this.userData.downloads = [];
+        const { loadError, ...saved } = data;
+        if (loadError) this._blockSaving(loadError);
+        const defaults = this.userData;
+        const clean = window.ChainsawLibraryGuard.sanitizeLibrary(saved);
+        this.userData = { ...defaults, ...clean, settings: { ...defaults.settings, ...clean.settings } };
+        this._libraryRead = true;
         if (this._tidyLibrary()) this._saveUserData();
-        const s = data.settings || {};
+        const s = this.userData.settings;
 
         // Volume
         if (s.volume !== undefined) {
@@ -5233,6 +5286,8 @@ class ChainsawApp {
       }
     } catch (e) {
       console.warn('Could not load user data:', e);
+      // Without the saved library, saving would replace it with an empty one
+      if (!this._libraryRead) this._blockSaving('No se pudo leer tu biblioteca. No se ha borrado nada: cierra la app y vuelve a abrirla. Lo que cambies ahora no se guardará.');
     }
 
     // Clean up corrupted or mangled artist names in existing user data
@@ -5254,7 +5309,9 @@ class ChainsawApp {
     // The last song listened to is shown (not played) so play resumes it. On a first
     // start there is none: nothing is loaded until the user picks a song.
     // The queue and position of the last session come back as they were
-    if (this._restorePlayback()) return;
+    const restored = this._restorePlayback();
+    if (await this._reattachPlayer()) return;
+    if (restored) return;
     const initialTrack = this.userData.history && this.userData.history.length > 0
       ? this.userData.history[0]
       : null;
@@ -5266,6 +5323,40 @@ class ChainsawApp {
       this.queueIndex = 0;
       this._updatePlayerMetadata(initialTrack);
     }
+  }
+
+  // Android: the page was loaded again (its process was closed to free memory) while the
+  // service kept playing. It follows that song, instead of showing the last one paused.
+  async _reattachPlayer() {
+    const now = await this.audio.currentInPlayer?.();
+    if (!now) return false;
+    const is = (s) => !!s && (s.id || s.videoId) === now.id;
+    let idx = is(this.queue[this.queueIndex]) ? this.queueIndex : this.queue.findIndex(is);
+    if (idx < 0) {
+      const d = this.userData;
+      const song = [...d.downloads, ...d.history, ...d.favorites, ...d.playlists.flatMap(p => p.songs)].find(is);
+      if (!song) return false;
+      this.queue = [song];
+      idx = 0;
+    }
+    const track = this._withDownload(this.queue[idx]);
+    if (!(await this.audio.attachTo(track, now))) return false;
+    this.queueIndex = idx;
+    this.currentTrack = track;
+    this._pendingSeekRatio = null;
+    this._startListenSession(track);
+    this._updatePlayerMetadata(track);
+    this._renderQueueList();
+    this._highlightCurrentPlayingRows();
+    this.lyrics?.fetchLyrics(track);
+    this._planNext();
+    return true;
+  }
+
+  // The library could not be read: this session works, but writes nothing over it
+  _blockSaving(message) {
+    this._savingBlocked = true;
+    setTimeout(() => this._showToast(message), 1500);
   }
 
   _restorePlayback() {
@@ -5416,11 +5507,24 @@ class ChainsawApp {
     this._savePending = null;
     this._saveResolve = null;
     if (!resolve && !force) return;
+    // Also while the library is still being read (the window closed at once): what is in
+    // memory then is an empty library
+    if (this._savingBlocked || (window.chainsawAPI && !this._libraryRead)) {
+      if (resolve) resolve();
+      return;
+    }
+    let saved = true;
     try {
-      await window.chainsawAPI?.saveUserData(this._persistableUserData());
+      saved = await window.chainsawAPI?.saveUserData(this._persistableUserData());
     } catch (e) {
       console.error('Failed saving user data:', e);
+      saved = false;
     }
+    // Usually a full disk. Said once, and again only if it happens after working
+    if (saved === false && !this._saveFailed) {
+      this._showToast('No se pudo guardar tu biblioteca: comprueba que queda espacio libre');
+    }
+    this._saveFailed = saved === false;
     if (resolve) resolve();
   }
 

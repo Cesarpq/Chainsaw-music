@@ -410,7 +410,9 @@ def download_track(video_id, output_dir):
         os.makedirs(output_dir, exist_ok=True)
         opts = {
             'format': 'ba[ext=m4a]/ba',
-            'outtmpl': os.path.join(output_dir, '%(title)s-%(id)s.%(ext)s'),
+            # At most 150 bytes of title: Android allows 255 per file name, and a long title
+            # in Japanese or with emojis takes 3 or 4 per character
+            'outtmpl': os.path.join(output_dir, '%(title).150B-%(id)s.%(ext)s'),
             'quiet': True,
             'no_warnings': True,
             'noprogress': True,

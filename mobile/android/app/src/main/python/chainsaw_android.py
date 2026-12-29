@@ -9,9 +9,11 @@ from PyPI into the app's own files, and the newest copy is loaded on start.
 import hashlib
 import json
 import os
+import re
 import shutil
 import sys
 import urllib.request
+import zipfile
 
 _files_dir = None
 _pylib = None
@@ -22,6 +24,19 @@ def _wheel_path():
     return os.path.join(_pylib, 'yt_dlp.whl')
 
 
+def _older_than_bundled(wheel):
+    """True when the downloaded yt-dlp is not newer than the one inside the APK."""
+    try:
+        from importlib import metadata
+        bundled = metadata.version('yt-dlp')
+        with zipfile.ZipFile(wheel) as z:
+            text = z.read('yt_dlp/version.py').decode('utf-8')
+        downloaded = re.search(r"__version__ = '([^']+)'", text).group(1)
+        return _version_key(downloaded) <= _version_key(bundled)
+    except Exception:
+        return False  # unknown: setup() tries it and discards it if it does not import
+
+
 def setup(files_dir):
     """Called once before any request: loads an updated yt-dlp if one was downloaded."""
     global _files_dir, _pylib, _loaded_from_update
@@ -29,6 +44,9 @@ def setup(files_dir):
     _pylib = os.path.join(files_dir, 'pylib')
     os.makedirs(_pylib, exist_ok=True)
     wheel = _wheel_path()
+    if os.path.isfile(wheel) and _older_than_bundled(wheel):
+        # A new version of the app can bring a newer yt-dlp than the one downloaded before
+        os.remove(wheel)
     if os.path.isfile(wheel):
         sys.path.insert(0, wheel)
         try:

@@ -85,6 +85,7 @@ class AudioEngine {
     this._eqTimer = null;
     this._sleepInterval = null;
     this._sleepEndsAt = 0;
+    this._early = null;        // failure of a song whose number is not known yet
     this._prepared = null;     // { key, track, url } handed to the native player as next
     this._prepareId = 0;       // latest prepare request; older ones are ignored
 
@@ -108,7 +109,15 @@ class AudioEngine {
 
   // ── Native player state → the desktop callbacks ─────────────────
   _onNativeState(s) {
-    if (s.loadId !== this._loadId) return; // an older song
+    if (s.loadId !== this._loadId) { // an older song
+      // …or the one just asked for, failing before this page heard its number: it is said
+      // only once, so it is kept for _heard (otherwise playback stops with no reason)
+      if (s.loadId > this._loadId && (s.error || s.state === 'ended')) this._early = s;
+      return;
+    }
+    // Another song is already on its way: how the old one ended (or failed) no longer
+    // matters, and must not be blamed on the new one
+    if (this._switching && (s.error || s.state === 'ended')) return;
     const media = this._media;
     media.currentTime = Number(s.position) || 0;
     media.duration = Number(s.duration) > 0 ? Number(s.duration) : NaN;
@@ -147,6 +156,37 @@ class AudioEngine {
     }
   }
 
+  // The page knows the player's current song number: a failure that came first counts now
+  _heard(loadId) {
+    this._loadId = loadId;
+    this._endedFor = -1;
+    this._errorFor = -1;
+    const early = this._early;
+    this._early = null;
+    if (early && early.loadId === loadId) setTimeout(() => this._onNativeState(early), 0);
+  }
+
+  // What the player is playing, for a page that was loaded again (see app.js _reattachPlayer)
+  async currentInPlayer() {
+    const now = await this._native('playerCurrent').catch(() => null);
+    return now && now.id ? now : null;
+  }
+
+  async attachTo(track, now) {
+    if (now.carQueue) {
+      const res = await this._native('playerAdoptTakeover', { loadId: now.loadId }).catch(() => null);
+      if (!res || !res.adopted) return false; // a queue chosen in the car: it goes on by itself
+    }
+    this._external = false;
+    this._heard(now.loadId);
+    this._prepared = null;
+    this._adopt({ track, url: track.path || track.filePath || 'adopted' });
+    this._media.currentTime = Number(now.position) || 0;
+    if (Number(now.duration) > 0) this._media.duration = Number(now.duration);
+    this._setPlaying(!!now.playing);
+    return true;
+  }
+
   // The native player started the prepared song by itself (song end or crossfade)
   _onNativeAdvanced(e) {
     // The song this page prepared, or is still preparing: the player may move on to it
@@ -159,11 +199,10 @@ class AudioEngine {
       if (track) prepared = { key: e.id, track, url: track.path || track.filePath || 'adopted' };
     }
     if (!prepared) return;
+    this._switching = false;
     this._prepareId++; // a prepare still in progress was for this very song
     this._preparing = null;
-    this._loadId = e.loadId;
-    this._endedFor = -1;
-    this._errorFor = -1;
+    this._heard(e.loadId);
     this._prepared = null;
     this._adopt(prepared);
     if (this.onCrossfadeTransition) this.onCrossfadeTransition(prepared.track);
@@ -302,9 +341,8 @@ class AudioEngine {
         const res = await this._native('playerSkipToPrepared', { id: prepared.key });
         if (playReqId !== this._playRequestId) return;
         if (res && res.loadId >= 0) {
-          this._loadId = res.loadId;
-          this._endedFor = -1;
-          this._errorFor = -1;
+          this._switching = false;
+          this._heard(res.loadId);
           this._adopt({ ...prepared, track });
           if (this.onTrackChange) this.onTrackChange(track);
           this._setPlaying(true);
@@ -313,6 +351,7 @@ class AudioEngine {
       } catch (e) { /* load it the normal way */ }
     }
 
+    this._switching = true;
     this.currentTrack = track;
     this._media.error = null;
     this._media.currentTime = startSeconds || 0;
@@ -328,25 +367,27 @@ class AudioEngine {
       // is not loaded again from the start
       if (!startSeconds && this._loadId !== loadIdAtStart && this.currentTrack
           && AudioEngine._key(this.currentTrack) === AudioEngine._key(track)) {
+        this._switching = false;
         this._setLoading(false);
         this._setPlaying(true);
         return;
       }
 
       const res = await this._native('playerLoad', {
+        id: AudioEngine._key(track),
         url,
         ...this._metaFor(track),
         startSeconds: startSeconds || 0,
         autoplay: true
       });
       if (playReqId !== this._playRequestId) return;
-      this._loadId = res.loadId;
-      this._endedFor = -1;
-      this._errorFor = -1;
+      this._switching = false;
+      this._heard(res.loadId);
       this._media.src = url;
       this._setPlaying(true);
     } catch (err) {
       if (playReqId === this._playRequestId) {
+        this._switching = false;
         this._setLoading(false);
         console.error('Failed to play track:', err);
         if (this.onError) this.onError(err.message || 'Error al reproducir');

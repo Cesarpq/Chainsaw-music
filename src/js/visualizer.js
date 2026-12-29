@@ -76,7 +76,8 @@ class AudioVisualizer {
     const offscreen = document.createElement('canvas');
     offscreen.width = 16;
     offscreen.height = 16;
-    const ctx = offscreen.getContext('2d');
+    // Kept in normal memory: reading pixels back from the graphics card can stall the page
+    const ctx = offscreen.getContext('2d', { willReadFrequently: true });
     ctx.drawImage(img, 0, 0, 16, 16);
     return ctx.getImageData(0, 0, 16, 16).data;
   }
@@ -148,7 +149,12 @@ class AudioVisualizer {
       this._drawFrame();
       return;
     }
-    this._drawFrame();
+    // Paused: the background moves slowly and 10 frames per second are enough
+    const now = performance.now();
+    if (this.audioEngine.isPlaying || now - (this._lastFrame || 0) >= 100) {
+      this._lastFrame = now;
+      this._drawFrame();
+    }
     this.animationId = requestAnimationFrame(() => this._loop());
   }
 
